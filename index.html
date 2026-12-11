@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bike Tracker M5.1</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="bluetooth.js"></script>
+  <script defer src="dashboard.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Bike Tracker</h1>
+      <p>M5.1 · Web Bluetooth diagnostics</p>
+    </header>
+    <p id="environment" role="status" hidden></p>
+    <section aria-label="Bluetooth connections" class="connections">
+      <div>
+        <h2>Trainer</h2>
+        <p id="trainer-state" role="status">Disconnected</p>
+        <button id="trainer">Connect Trainer</button>
+      </div>
+      <div>
+        <h2>Heart rate</h2>
+        <p id="heart-state" role="status">Disconnected</p>
+        <button id="heart">Connect HR Monitor</button>
+      </div>
+    </section>
+    <section aria-label="Live telemetry">
+      <dl class="metrics">
+        <div><dt>Actual power (W)</dt><dd id="power">—</dd></div>
+        <div><dt>Cadence (RPM)</dt><dd id="cadence">—</dd></div>
+        <div><dt>Trainer speed (km/h)</dt><dd id="speed">—</dd></div>
+        <div><dt>Heart rate (BPM)</dt><dd id="bpm">—</dd></div>
+      </dl>
+      <p class="quiet" id="telemetry">Trainer · 0 notifications · No valid telemetry</p>
+    </section>
+    <section aria-labelledby="erg-title">
+      <h2 id="erg-title">ERG control</h2>
+      <p class="notice">Keep the trainer’s power switch accessible. Disconnecting or closing this page may leave resistance applied.</p>
+      <p>Confirmed target <strong id="target">—</strong> <span class="quiet" id="ownership"></span></p>
+      <div class="actions">
+        <button id="request">Request Control</button>
+        <button id="start">Start / Resume</button>
+        <button data-watts="80">80 W</button>
+        <button data-watts="100">100 W</button>
+        <button data-watts="120">120 W</button>
+        <button data-delta="-10">−10 W</button>
+        <button data-delta="10">+10 W</button>
+      </div>
+      <p id="result" role="status">No command sent</p>
+    </section>
+    <section aria-labelledby="diagnostics-title">
+      <div class="section-header">
+        <h2 id="diagnostics-title">Diagnostics</h2>
+        <button id="export">Export JSON</button>
+      </div>
+      <ol id="events" aria-label="Recent events"></ol>
+    </section>
+  </main>
+</body>
+</html>
