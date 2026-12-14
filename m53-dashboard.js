@@ -9,6 +9,8 @@
   const targets = Array.from(document.querySelectorAll("[data-watts], [data-delta]"));
   let latestEvent;
   let confirmation;
+  let diagnosticsExported = false;
+  let refreshUpdate = () => {};
 
   function write(id, value) {
     const node = byId(id);
@@ -46,6 +48,7 @@
   }
 
   function render() {
+    refreshUpdate();
     if (confirmation && !confirmation.valid()) closeConfirmation();
     const now = app.clock();
     renderLink("trainer", app.trainer, "Trainer", now);
@@ -160,12 +163,30 @@
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "bike-tracker-m5.2.1-diagnostics.json";
+    link.download = "bike-tracker-m5.3-diagnostics.json";
     document.body.appendChild(link);
     link.click();
+    if (app.endedAt !== null) diagnosticsExported = true;
+    refreshUpdate();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+
+  if (typeof BikeAppUpdates !== "undefined" && navigator.serviceWorker) {
+    refreshUpdate = BikeAppUpdates.setup(navigator.serviceWorker, {
+      panel: byId("app-update"),
+      status: byId("app-update-status"),
+      button: byId("app-update-action"),
+      canApply: () => !confirmation && !app.pending &&
+        app.trainer.state === "Disconnected" && app.heart.state === "Disconnected" &&
+        !app.trainer.attempt && !app.heart.attempt &&
+        (app.startedAt === null || (app.endedAt !== null && diagnosticsExported)),
+      reload: () => window.location.reload(),
+      onVisible: (check) => document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) check();
+      }),
+    });
+  }
 
   if (!supported) {
     byId("environment").hidden = false;

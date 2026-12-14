@@ -3,17 +3,26 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Bike Tracker M5.2.1</title>
-  <link rel="stylesheet" href="style.css">
-  <script defer src="bluetooth.js"></script>
-  <script defer src="dashboard.js"></script>
+  <title>Bike Tracker M5.3</title>
+  <meta name="theme-color" content="#10191a">
+  <meta name="bike-tracker-version" content="M5.3">
+  <link rel="manifest" href="m53-app.webmanifest">
+  <link rel="icon" href="m53-icon-192.png">
+  <link rel="stylesheet" href="m53-style.css">
+  <script defer src="m53-bluetooth.js"></script>
+  <script defer src="m53-updates.js"></script>
+  <script defer src="m53-dashboard.js"></script>
 </head>
 <body>
   <main>
     <header>
       <h1>Bike Tracker</h1>
-      <p>M5.2.1 · Web Bluetooth diagnostics</p>
+      <p>M5.3 · Web Bluetooth diagnostics</p>
     </header>
+    <div id="app-update" class="notice" hidden>
+      <p id="app-update-status" role="status"></p>
+      <button id="app-update-action">Apply update</button>
+    </div>
     <p id="environment" role="status" hidden></p>
     <section aria-label="Bluetooth connections" class="connections">
       <div>
