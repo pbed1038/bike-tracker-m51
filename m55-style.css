@@ -1,0 +1,123 @@
+:root {
+  color-scheme: dark;
+  font: 16px/1.2 system-ui, sans-serif;
+  background: #10191a;
+  color: #f5faf9;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body, h1, h2, p, dl, dd { margin: 0; }
+main {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  gap: 7px;
+  min-height: 100vh;
+  padding: 8px 12px;
+  max-width: 1280px;
+  margin: auto;
+}
+header, .connections, .device, .lifecycle, .panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+header { min-height: 44px; }
+h1 { font-size: 1.25rem; white-space: nowrap; }
+h2 { font-size: 1.2rem; }
+h1 small, dt small { color: #b7c9c7; font-weight: normal; }
+#state { color: #9ee8d5; margin-left: 5px; }
+.lifecycle, #diagnostics-open { margin-left: auto; }
+.connections { flex-wrap: wrap; }
+.device { flex-wrap: wrap; }
+.device button { order: -1; }
+.device-state { color: #ff9292; font-size: .82rem; white-space: nowrap; }
+.device-state[data-tone="good"] { color: #9ee8d5; }
+.device-state[data-tone="wait"], .notice { color: #ffd597; }
+button {
+  min-height: 42px;
+  padding: 6px 12px;
+  border: 1px solid #425b5a;
+  border-radius: 8px;
+  color: #f5faf9;
+  background: #263a3b;
+  font: inherit;
+  font-weight: 650;
+}
+button:focus { outline: 2px solid #c1fff1; outline-offset: -3px; }
+button:disabled { opacity: .5; }
+.primary, button[aria-pressed="true"] { background: #9ee8d5; color: #102b27; }
+.danger { background: #633d42; border-color: #935b62; }
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+.cell {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  min-width: 0;
+  background: #182527;
+  border: 1px solid #354c4e;
+  border-radius: 9px;
+  padding: 4px 12px;
+}
+dt { font-size: .82rem; color: #d7e5e3; white-space: nowrap; }
+dd { font-size: 2.45rem; line-height: 1.02; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cell div + div dd { font-size: 2.25rem; color: #c9d6d5; }
+.cell div + div #max-bpm { color: #ff9292; }
+.cell .clock, .cell div + div .clock { font-size: 2rem; }
+dd[data-stale="true"] { color: #ffd597; font-size: 1.25rem; }
+.status { min-width: 0; min-height: 1em; color: #ffd597; font-size: .8rem; }
+.power-bar { display: grid; grid-template-columns: 1.25fr repeat(4, 1fr) 1.25fr; gap: 6px; }
+.power-bar button { min-width: 0; min-height: 48px; padding: 4px; white-space: nowrap; }
+.overlay {
+  position: fixed;
+  top: 0; right: 0; bottom: 0; left: 0;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  background: rgba(3, 10, 10, .8);
+  z-index: 2;
+}
+.panel {
+  width: 100%;
+  max-width: 540px;
+  max-height: 95vh;
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid #5b807d;
+  border-radius: 12px;
+  background: #182527;
+}
+.panel > * + * { margin-top: 8px; }
+.panel-actions { justify-content: space-between; }
+#confirmation-message { font-size: 1.25rem; }
+#confirmation button { min-width: 104px; min-height: 54px; }
+#summary-values { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; }
+#summary-values dd { font-size: .9rem; white-space: normal; }
+#events { max-height: 18vh; margin: 6px 0; overflow: auto; font-size: .8rem; }
+.update { position: fixed; right: 12px; bottom: 60px; padding: 6px 10px; max-width: 88vw; background: #263a3b; border: 1px solid #5b807d; border-radius: 8px; }
+@media (orientation: landscape) and (min-width: 600px) and (min-height: 330px) {
+  main { height: 100vh; }
+}
+@media (max-height: 430px), (max-width: 620px) {
+  dd { font-size: 2rem; }
+  .cell div + div dd { font-size: 1.85rem; }
+  .cell .clock, .cell div + div .clock { font-size: 1.65rem; }
+  .cell { padding: 4px 7px; }
+}
+@media (max-width: 480px) {
+  header { flex-wrap: wrap; }
+  .metrics { grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(6, minmax(0, 1fr)); }
+  .power-bar button { font-size: .83rem; }
+}
+@media (orientation: landscape) and (max-height: 430px) {
+  main { gap: 5px; padding-top: 5px; padding-bottom: 5px; }
+  .metrics { gap: 5px; }
+  .cell { padding-top: 2px; padding-bottom: 2px; }
+  dd { font-size: 1.95rem; }
+  .cell div + div dd { font-size: 1.8rem; }
+  .cell .clock, .cell div + div .clock { font-size: 1.6rem; }
+}

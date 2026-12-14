@@ -2,10 +2,10 @@
 
 const scope = self.registration.scope;
 const prefix = "bike-tracker-shell:" + scope + ":";
-const version = "M5.3";
+const version = "M5.5";
 const cacheName = prefix + version;
-const paths = ["index.html", "m53-style.css", "m53-bluetooth.js", "m53-dashboard.js",
-  "m53-updates.js", "m53-app.webmanifest", "m53-icon-192.png", "m53-icon-512.png"];
+const paths = ["index.html", "m55-style.css", "m55-bluetooth.js", "m55-dashboard.js",
+  "m55-updates.js", "m55-workout.js", "m55-app.webmanifest", "m55-icon-192.png", "m55-icon-512.png"];
 const assets = paths.map((path) => new URL(path, scope).href);
 const [index] = assets;
 

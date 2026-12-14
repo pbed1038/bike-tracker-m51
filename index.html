@@ -3,86 +3,114 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Bike Tracker M5.3</title>
   <meta name="theme-color" content="#10191a">
-  <meta name="bike-tracker-version" content="M5.3">
-  <link rel="manifest" href="m53-app.webmanifest">
-  <link rel="icon" href="m53-icon-192.png">
-  <link rel="stylesheet" href="m53-style.css">
-  <script defer src="m53-bluetooth.js"></script>
-  <script defer src="m53-updates.js"></script>
-  <script defer src="m53-dashboard.js"></script>
+  <meta name="bike-tracker-version" content="M5.5">
+  <title>Bike Tracker M5.5</title>
+  <link rel="manifest" href="m55-app.webmanifest">
+  <link rel="icon" href="m55-icon-192.png">
+  <link rel="stylesheet" href="m55-style.css">
+  <script defer src="m55-bluetooth.js"></script>
+  <script defer src="m55-workout.js"></script>
+  <script defer src="m55-updates.js"></script>
+  <script defer src="m55-dashboard.js"></script>
 </head>
 <body>
   <main>
     <header>
-      <h1>Bike Tracker</h1>
-      <p>M5.3 · Web Bluetooth diagnostics</p>
+      <h1>Bike Tracker <small>M5.5</small></h1>
+      <span id="state" role="status">Ready</span>
+      <div class="lifecycle" aria-label="Workout controls">
+        <button id="start" class="primary">Start Session</button>
+        <button id="pause" hidden>Pause</button>
+        <button id="continue" class="primary" hidden>Continue</button>
+        <button id="end" class="danger" hidden>End Session</button>
+        <button id="save" class="primary" hidden>Save / Export</button>
+        <button id="new" hidden>New Session</button>
+      </div>
     </header>
-    <div id="app-update" class="notice" hidden>
-      <p id="app-update-status" role="status"></p>
-      <button id="app-update-action">Apply update</button>
-    </div>
-    <p id="environment" role="status" hidden></p>
-    <section aria-label="Bluetooth connections" class="connections">
-      <div>
-        <h2>Trainer</h2>
-        <p id="trainer-state" role="status">Disconnected</p>
-        <button id="trainer">Connect Trainer</button>
+    <section class="connections" aria-label="Bluetooth connections">
+      <div class="device">
+        <span id="trainer-state" class="device-state" role="status">× Disconnected</span>
+        <button id="trainer">Trainer</button>
         <button id="trainer-reconnect" hidden>Reconnect Trainer</button>
       </div>
-      <div>
-        <h2>Heart rate</h2>
-        <p id="heart-state" role="status">Disconnected</p>
-        <button id="heart">Connect HR Monitor</button>
-        <button id="heart-reconnect" hidden>Reconnect HR Monitor</button>
+      <div class="device">
+        <span id="heart-state" class="device-state" role="status">× Disconnected</span>
+        <button id="heart">Heart Rate</button>
+        <button id="heart-reconnect" hidden>Reconnect HR</button>
       </div>
+      <button id="diagnostics-open">Diagnostics</button>
     </section>
-    <section aria-label="Live telemetry">
-      <dl class="metrics">
-        <div><dt>Actual power (W)</dt><dd id="power">—</dd></div>
-        <div><dt>Cadence (RPM)</dt><dd id="cadence">—</dd></div>
-        <div><dt>Trainer speed (km/h)</dt><dd id="speed">—</dd></div>
-        <div><dt>Heart rate (BPM)</dt><dd id="bpm">—</dd></div>
+    <section class="metrics" aria-label="Workout metrics">
+      <dl class="cell">
+        <div><dt>Actual Power <small>W</small></dt><dd id="power">—</dd></div>
+        <div><dt>Target Power <small>W</small></dt><dd id="target">—</dd></div>
       </dl>
-      <p class="quiet" id="trainer-quality"></p>
-      <p class="quiet" id="heart-quality"></p>
+      <dl class="cell">
+        <div><dt>Heart Rate <small>bpm</small></dt><dd id="bpm">—</dd></div>
+        <div><dt>Max HR <small>bpm</small></dt><dd id="max-bpm">—</dd></div>
+      </dl>
+      <dl class="cell">
+        <div><dt>Cadence <small>rpm</small></dt><dd id="cadence">—</dd></div>
+        <div><dt>Avg Cadence <small>rpm</small></dt><dd id="avg-cadence">—</dd></div>
+      </dl>
+      <dl class="cell">
+        <div><dt>Trainer Speed <small>km/h</small></dt><dd id="speed">—</dd></div>
+        <div><dt>Avg Speed <small>km/h</small></dt><dd id="avg-speed">—</dd></div>
+      </dl>
+      <dl class="cell">
+        <div><dt>Work <small>kJ</small></dt><dd id="work">—</dd></div>
+        <div><dt>Est. Calories <small>kcal</small></dt><dd id="calories">—</dd></div>
+      </dl>
+      <dl class="cell">
+        <div><dt>Elapsed Time</dt><dd class="clock" id="elapsed">00:00</dd></div>
+        <div><dt>Current Time</dt><dd class="clock" id="current-time">—</dd></div>
+      </dl>
     </section>
-    <section aria-labelledby="erg-title">
-      <h2 id="erg-title">ERG control</h2>
-      <p class="notice">Keep the trainer’s power switch accessible. Disconnecting or closing this page may leave resistance applied.</p>
-      <p id="warning" class="notice warning" role="alert" hidden></p>
-      <p>Confirmed target <strong id="target">—</strong> <span class="quiet" id="ownership"></span></p>
-      <div class="actions">
-        <button id="request">Request Control</button>
-        <button id="start">Start / Resume</button>
-        <button data-watts="60">60 W</button>
-        <button data-watts="80">80 W</button>
-        <button data-watts="100">100 W</button>
-        <button data-watts="120">120 W</button>
-        <button data-delta="-10">−10 W</button>
-        <button data-delta="10">+10 W</button>
-      </div>
-      <p id="result" role="status">No command sent</p>
-      <button id="end">End Session</button>
-      <div id="confirmation" class="confirmation" role="dialog"
-           aria-labelledby="confirmation-message" hidden>
-        <p id="confirmation-message"></p>
-        <div class="actions">
-          <button id="cancel">Cancel</button>
-          <button id="confirm">Confirm</button>
-        </div>
-      </div>
-    </section>
-    <section aria-labelledby="diagnostics-title">
-      <div class="section-header">
-        <h2 id="diagnostics-title">Diagnostics</h2>
-        <button id="export">Export JSON</button>
-      </div>
-      <p>Workout <strong id="workout-elapsed">00:00</strong></p>
-      <p>Diagnostics elapsed <strong id="elapsed">00:00</strong> · <span id="recording"></span></p>
-      <ol id="events" aria-label="Recent events"></ol>
+    <p id="status" role="status" class="status"></p>
+    <section class="power-bar" aria-label="Target power controls">
+      <button data-delta="-10">−10 W</button>
+      <button data-watts="60">60 W</button>
+      <button data-watts="80">80 W</button>
+      <button data-watts="100">100 W</button>
+      <button data-watts="120">120 W</button>
+      <button data-delta="10">+10 W</button>
     </section>
   </main>
+
+  <div id="confirmation" class="overlay" role="dialog" aria-labelledby="confirmation-message" hidden>
+    <section class="panel">
+      <p id="confirmation-message"></p>
+      <div class="panel-actions"><button id="cancel">Cancel</button><button id="confirm" class="primary">Confirm</button></div>
+    </section>
+  </div>
+
+  <div id="diagnostics" class="overlay" role="dialog" aria-label="Diagnostics" hidden>
+    <section class="panel">
+      <div class="panel-actions"><h2>Diagnostics</h2><button id="diagnostics-close">Close</button></div>
+      <p id="environment" class="notice" hidden></p>
+      <p id="warning" class="notice" hidden></p>
+      <p id="control-state"></p>
+      <p id="trainer-quality"></p>
+      <p id="heart-quality"></p>
+      <p id="recording"></p>
+      <ol id="events" aria-label="Recent events"></ol>
+      <button id="export">Export JSON</button>
+    </section>
+  </div>
+
+  <div id="summary" class="overlay" role="dialog" aria-label="Workout summary" hidden>
+    <section class="panel">
+      <div class="panel-actions"><h2>Workout summary</h2><button id="summary-close">Close</button></div>
+      <dl id="summary-values"></dl>
+      <p class="notice">Resistance release is unverified. Use the trainer’s manual end procedure or accessible power switch.</p>
+      <button id="summary-export" class="primary">Export JSON</button>
+    </section>
+  </div>
+
+  <aside id="app-update" class="update" hidden>
+    <span id="app-update-status" role="status"></span>
+    <button id="app-update-action">Apply update</button>
+  </aside>
 </body>
 </html>

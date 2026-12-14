@@ -235,6 +235,7 @@ const BikeBluetooth = (() => {
       const device = this.selected;
       for (const remove of this.listeners.splice(0)) remove();
       this.point = null;
+      if (this.app.workoutEngine) this.app.workoutEngine.linkLost(this.kind, this.app.clock());
       this.clearReadings();
       if (!wasConnecting) this.attempt = null;
       if (cause === "loss") this.statistics.connectionLosses += 1;
@@ -246,6 +247,7 @@ const BikeBluetooth = (() => {
     receive(value) {
       const now = this.app.clock();
       this.statistics.received += 1;
+      if (this.app.workoutEngine) this.app.workoutEngine.notification(this.kind, now);
       if (this.lastReceived !== null) this.intervals.add(now - this.lastReceived);
       this.lastReceived = now;
       try {
@@ -266,6 +268,7 @@ const BikeBluetooth = (() => {
           this.readings[field] = { value: data[field], at: now };
           this.staleFields[field] = false;
         }
+        if (this.app.workoutEngine) this.app.workoutEngine.readings(data, now);
         this.frameError = null;
       } catch (error) {
         this.statistics.invalid += 1;
@@ -326,6 +329,10 @@ const BikeBluetooth = (() => {
       this.trainerReconnected = false;
       this.samples = new History(sampleLimit);
       this.missedSampleSlots = 0;
+      this.sampleIntervals = new IntervalStats();
+      this.sampleDrift = new IntervalStats();
+      this.lastSampleAt = null;
+      this.sampleCount = 0;
       this.events = new History(HISTORY_LIMIT);
       this.recentEvents = [];
       this.transitions = new History(HISTORY_LIMIT);
@@ -539,11 +546,16 @@ const BikeBluetooth = (() => {
       if (now < this.nextSample) return;
       const missedSlots = Math.floor((now - this.nextSample) / 1000);
       this.missedSampleSlots += missedSlots;
+      this.sampleCount += 1;
+      this.sampleDrift.add(now - (this.nextSample + missedSlots * 1000));
+      if (this.lastSampleAt !== null) this.sampleIntervals.add(now - this.lastSampleAt);
+      this.lastSampleAt = now;
       this.nextSample += (missedSlots + 1) * 1000;
       const trainer = this.trainer.sample(["power", "cadence", "speed"], now);
       const heart = this.heart.sample(["bpm"], now);
       this.samples.append({ ...this.stamp(now), trainer, heart, control: this.control,
-        acknowledgedTargetWatts: this.target });
+        acknowledgedTargetWatts: this.target,
+        workoutState: this.workoutEngine ? this.workoutEngine.state : null });
     }
 
     end() {
@@ -561,10 +573,15 @@ const BikeBluetooth = (() => {
 
     diagnostics() {
       return {
-        version: "M5.3", schemaVersion: 1, exportedAt: this.utc(),
+        version: "M5.5", schemaVersion: 1, exportedAt: this.utc(),
         session: { startedAt: this.startedAt, endedAt: this.endedAt, elapsedMs: this.elapsed(),
           samplePeriodMs: 1000, missedSampleSlots: this.missedSampleSlots },
-        workout: { startedAt: this.workoutStartedAt, elapsedMs: this.workoutElapsed() },
+        workout: this.workoutEngine ?
+          { startedAt: this.workoutEngine.startedAt, elapsedMs: this.workoutEngine.elapsed() } :
+          { startedAt: this.workoutStartedAt, elapsedMs: this.workoutElapsed() },
+        workoutSummary: this.workoutEngine ? this.workoutEngine.summary() : null,
+        performance: { actualSampleCount: this.sampleCount, expectedSampleCount: this.sampleCount + this.missedSampleSlots,
+          samplingIntervalMs: this.sampleIntervals.summary(), samplingDriftMs: this.sampleDrift.summary() },
         connections: { trainer: { devices: this.trainer.devices.slice(), state: this.trainer.state },
           heart: { devices: this.heart.devices.slice(), state: this.heart.state } },
         controlState: this.control, acknowledgedTargetWatts: this.target,
