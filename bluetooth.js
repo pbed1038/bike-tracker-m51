@@ -49,7 +49,62 @@ const BikeBluetooth = (() => {
       throw new Error("Invalid Heart Rate Measurement length or flags");
     }
     if ((flags & 6) === 4) return { bpm: null };
-    return { bpm: (wide ? value.getUint16(1, true) : value.getUint8(1)) || null };
+    return { bpm: (wide ? value.getUint16(1, true) : value.getUint8(1)) };
+  }
+
+  const CONTROL = Object.freeze({
+    DISCONNECTED: "Disconnected",
+    CONNECTING: "Connecting",
+    READ_ONLY: "Connected / read-only",
+    REQUESTING: "Requesting control",
+    ACQUIRED: "Control acquired",
+    TARGET: "Target acknowledged",
+    RUNNING: "Running",
+    FAULT: "Control uncertain",
+    ENDED: "Session ended",
+  });
+  const SAMPLE_LIMIT = 8000;
+  const HISTORY_LIMIT = 2000;
+
+  class IntervalStats {
+    constructor() {
+      this.count = 0;
+      this.totalMs = 0;
+      this.minMs = null;
+      this.maxMs = null;
+    }
+
+    add(ms) {
+      this.count += 1;
+      this.totalMs += ms;
+      this.minMs = this.minMs === null ? ms : Math.min(this.minMs, ms);
+      this.maxMs = this.maxMs === null ? ms : Math.max(this.maxMs, ms);
+    }
+
+    summary() {
+      return { count: this.count, minMs: this.minMs, maxMs: this.maxMs,
+        meanMs: this.count ? this.totalMs / this.count : null };
+    }
+  }
+
+  class History {
+    constructor(limit) {
+      this.limit = limit;
+      this.entries = [];
+      this.dropped = 0;
+    }
+
+    append(entry) {
+      if (this.entries.length >= this.limit) {
+        this.dropped += 1;
+        return;
+      }
+      this.entries.push(entry);
+    }
+
+    export() {
+      return this.entries.slice();
+    }
   }
 
   class Link {
@@ -58,64 +113,100 @@ const BikeBluetooth = (() => {
       this.kind = kind;
       this.state = "Disconnected";
       this.listeners = [];
-      this.resetSamples();
+      this.devices = [];
+      this.statistics = { received: 0, decoded: 0, invalid: 0, staleEvents: 0,
+        connectionLosses: 0, reconnectAttempts: 0 };
+      this.intervals = new IntervalStats();
+      this.clearReadings();
     }
 
-    resetSamples() {
-      this.count = 0;
+    clearReadings() {
       this.last = null;
-      this.samples = {};
+      this.lastReceived = null;
+      this.readings = {};
+      this.staleFields = {};
+      this.frameError = null;
       this.suffixSeen = false;
-      this.packetError = null;
     }
 
-    async connect() {
-      if (this.state !== "Disconnected" || this.connecting) return;
-      this.connecting = true;
-      this.resetSamples();
-      this.state = "Connecting";
-      this.app.record(this.kind, "Opening device chooser");
+    transition(state, reason) {
+      const previous = this.state;
+      this.state = state;
+      this.app.transition(this.kind, previous, state, reason);
+    }
+
+    async connect(reuse = false) {
+      if (this.app.endedAt || this.state !== "Disconnected" || this.attempt ||
+          (reuse && !this.selected)) return;
+      this.app.begin();
+      if (this.selected) this.statistics.reconnectAttempts += 1;
+      const attempt = {};
+      this.attempt = attempt;
+      this.clearReadings();
+      const reason = reuse ? "Reconnecting to selected device" : "Opening device chooser";
+      if (this.kind === "Trainer") this.app.setControl(CONTROL.CONNECTING, reason);
+      this.transition("Connecting", reason);
       const trainer = this.kind === "Trainer";
       try {
-        this.device = await this.app.bluetooth.requestDevice({
+        const device = reuse ? this.selected : await this.app.bluetooth.requestDevice({
           filters: trainer ? [{ services: [FTMS] }, { namePrefix: "RCR-" }] : [{ services: [HR] }],
           optionalServices: trainer ? [FTMS] : [],
         });
-        const device = this.device;
+        if (this.attempt !== attempt || this.state !== "Connecting") return;
+        this.selected = device;
+        const name = device.name || "(unnamed)";
+        if (!this.devices.includes(name) && this.devices.length < 20) this.devices.push(name);
         this.watch(device, "gattserverdisconnected", () => {
-          if (this.device === device) this.disconnect("BLE connection lost");
+          if (this.current(attempt) && !device.gatt.connected) {
+            this.disconnect("BLE connection lost", "loss");
+          }
         });
-        const server = await device.gatt.connect();
-        const service = await server.getPrimaryService(trainer ? FTMS : HR);
-        await this.subscribe(service, trainer ? 0x2ad2 : 0x2a37, (value) => this.receive(value), device);
-        if (trainer) {
-          this.point = await this.subscribe(service, 0x2ad9, (value) => this.app.response(value), device);
-          if (!this.point.properties.write) throw new Error("Control Point requires writes with response");
-          let status;
-          try {
-            status = await service.getCharacteristic(0x2ada);
-          } catch (error) {
-            if (error.name !== "NotFoundError") throw error;
+        try {
+          const server = await device.gatt.connect();
+          this.ensureConnected(attempt);
+          const service = await server.getPrimaryService(trainer ? FTMS : HR);
+          await this.subscribe(service, trainer ? 0x2ad2 : 0x2a37, (value) => this.receive(value), attempt);
+          if (trainer) {
+            this.point = await this.subscribe(service, 0x2ad9, (value) => this.app.response(value), attempt);
+            if (!this.point.properties.write) throw new Error("Control Point requires writes with response");
+            let status;
+            try {
+              status = await service.getCharacteristic(0x2ada);
+            } catch (error) {
+              if (error.name !== "NotFoundError") throw error;
+            }
+            if (status) {
+              await this.subscribeTo(status, (value) => {
+                if (value.byteLength && value.getUint8(0) === 0xff) this.app.loseControl();
+              }, attempt);
+            }
           }
-          if (status) {
-            await this.subscribeTo(status, (value) => {
-              if (value.byteLength && value.getUint8(0) === 0xff) this.app.loseControl();
-            }, device);
+          this.ensureConnected(attempt);
+          if (trainer) {
+            this.app.trainerReconnected = this.app.trainerConnectedBefore;
+            this.app.trainerConnectedBefore = true;
+            this.app.setControl(CONTROL.READ_ONLY, "Connected to " + name);
           }
-          this.ensureConnected(device);
+          this.transition("Connected", "Connected to " + name);
+        } finally {
+          if (!this.current(attempt) && device.gatt.connected) device.gatt.disconnect();
         }
-        this.state = "Connected";
-        this.app.record(this.kind, "Connected", { device: device.name || "(unnamed)" });
       } catch (error) {
-        this.disconnect("Connection failed: " + error.message);
+        if (this.current(attempt)) this.disconnect("Connection failed: " + error.message);
       } finally {
-        this.connecting = false;
+        if (this.attempt === attempt && this.state !== "Connected") this.attempt = null;
         this.app.onChange();
       }
     }
 
-    ensureConnected(device) {
-      if (this.device !== device || !device.gatt.connected) throw new Error("Disconnected during setup");
+    current(attempt) {
+      return this.attempt === attempt && this.state !== "Disconnected";
+    }
+
+    ensureConnected(attempt) {
+      if (!this.current(attempt) || !this.selected.gatt.connected) {
+        throw new Error("Disconnected during setup");
+      }
     }
 
     watch(target, event, callback) {
@@ -123,190 +214,375 @@ const BikeBluetooth = (() => {
       this.listeners.push(() => target.removeEventListener(event, callback));
     }
 
-    async subscribe(service, id, callback, device) {
+    async subscribe(service, id, callback, attempt) {
       const characteristic = await service.getCharacteristic(id);
-      await this.subscribeTo(characteristic, callback, device);
+      await this.subscribeTo(characteristic, callback, attempt);
       return characteristic;
     }
 
-    async subscribeTo(characteristic, callback, device) {
-      this.ensureConnected(device);
+    async subscribeTo(characteristic, callback, attempt) {
+      this.ensureConnected(attempt);
       this.watch(characteristic, "characteristicvaluechanged", (event) => {
-        if (this.device === device) callback(event.target.value);
+        if (this.current(attempt) && this.selected.gatt.connected) callback(event.target.value);
       });
       await characteristic.startNotifications();
-      this.ensureConnected(device);
+      this.ensureConnected(attempt);
     }
 
-    disconnect(reason = "Disconnected by user") {
-      const device = this.device;
-      this.device = null;
-      this.point = null;
+    disconnect(reason = "Disconnected by user", cause = "disconnect") {
+      if (this.state === "Disconnected") return;
+      const wasConnecting = this.state === "Connecting";
+      const device = this.selected;
       for (const remove of this.listeners.splice(0)) remove();
-      this.state = "Disconnected";
-      this.resetSamples();
-      if (this.kind === "Trainer") this.app.resetControl(reason);
+      this.point = null;
+      this.clearReadings();
+      if (!wasConnecting) this.attempt = null;
+      if (cause === "loss") this.statistics.connectionLosses += 1;
+      if (this.kind === "Trainer") this.app.invalidateControl(reason, cause);
       if (device && device.gatt.connected) device.gatt.disconnect();
-      this.app.record(this.kind, reason);
+      this.transition("Disconnected", reason);
     }
 
     receive(value) {
-      this.count += 1;
+      const now = this.app.clock();
+      this.statistics.received += 1;
+      if (this.lastReceived !== null) this.intervals.add(now - this.lastReceived);
+      this.lastReceived = now;
       try {
         let data;
         if (this.kind === "Trainer") {
-          const decoded = decodeBike(value, /^RCR-/i.test(this.device.name || ""));
+          const decoded = decodeBike(value, /^RCR-/i.test(this.selected.name || ""));
           data = decoded.data;
           if (decoded.suffix && !this.suffixSeen) {
             this.suffixSeen = true;
-            this.app.record(this.kind, "Accepted RCR 19-byte 0x0044 frame; ignored 11-byte suffix");
+            this.app.record(this.kind, "Accepted RCR 19-byte 0x0044 frame");
           }
         } else {
           data = decodeHeart(value);
         }
-        const now = this.app.clock();
+        this.statistics.decoded += 1;
         this.last = now;
-        for (const name of Object.keys(data)) this.samples[name] = { value: data[name], at: now };
-        this.packetError = null;
+        for (const field of Object.keys(data)) {
+          this.readings[field] = { value: data[field], at: now };
+          this.staleFields[field] = false;
+        }
+        this.frameError = null;
       } catch (error) {
-        if (this.packetError !== error.message) this.app.record(this.kind, error.message);
-        this.packetError = error.message;
+        this.statistics.invalid += 1;
+        if (this.frameError !== error.message) this.app.record(this.kind, error.message);
+        this.frameError = error.message;
       }
     }
 
-    metric(name) {
-      const sample = this.samples[name];
-      return sample && this.app.clock() - sample.at < STALE_MS ? sample.value : null;
+    reading(field, now) {
+      const reading = this.readings[field];
+      const ageMs = reading ? now - reading.at : null;
+      const status = !reading || reading.value === null ? "missing" :
+        ageMs >= STALE_MS ? "stale" : "fresh";
+      return { value: status === "fresh" ? reading.value : null, ageMs, status };
+    }
+
+    sample(fields, now) {
+      const measurements = {};
+      for (const field of fields) {
+        const reading = this.reading(field, now);
+        measurements[field] = reading;
+        if (reading.status === "stale" && !this.staleFields[field]) {
+          this.staleFields[field] = true;
+          this.statistics.staleEvents += 1;
+          this.app.record(this.kind, "Stale telemetry: " + field);
+        }
+      }
+      return { state: this.state, decodedAgeMs: this.last === null ? null : now - this.last,
+        measurements };
+    }
+
+    summary() {
+      return { ...this.statistics, notificationIntervalMs: this.intervals.summary() };
     }
   }
 
   class Prototype {
-    constructor(bluetooth, { clock = () => performance.now(), timeout = 5000, onChange = () => {} } = {}) {
+    constructor(bluetooth, { clock = () => performance.now(), utc = () => new Date().toISOString(),
+      timeout = 5000, sampleLimit = SAMPLE_LIMIT, onChange = () => {} } = {}) {
       this.bluetooth = bluetooth;
       this.clock = clock;
+      this.utc = utc;
       this.timeout = timeout;
       this.onChange = onChange;
-      this.events = [];
       this.trainer = new Link(this, "Trainer");
       this.heart = new Link(this, "HR monitor");
-      this.resetControl("No command sent");
+      this.control = CONTROL.DISCONNECTED;
+      this.target = null;
+      this.pending = null;
+      this.result = "No command sent";
+      this.warning = null;
+      this.startedAt = null;
+      this.endedAt = null;
+      this.workoutStartedAt = null;
+      this.workoutRunningSince = null;
+      this.workoutAccumulatedMs = 0;
+      this.trainerConnectedBefore = false;
+      this.trainerReconnected = false;
+      this.samples = new History(sampleLimit);
+      this.missedSampleSlots = 0;
+      this.events = new History(HISTORY_LIMIT);
+      this.recentEvents = [];
+      this.transitions = new History(HISTORY_LIMIT);
+      this.commands = new History(HISTORY_LIMIT);
+      this.commandId = 0;
+      this.ftms = { sent: 0, succeeded: 0, failed: 0, rejected: 0, timeouts: 0,
+        unexpectedAcknowledgements: 0 };
+      this.ackLatency = new IntervalStats();
+    }
+
+    begin() {
+      if (this.startedAt !== null) return;
+      this.startedAt = this.utc();
+      this.startTick = this.clock();
+      this.nextSample = this.startTick;
+      this.record("Session", "Diagnostic session started");
+    }
+
+    elapsed(now = this.clock()) {
+      if (this.startedAt === null) return 0;
+      return (this.endedAt === null ? now : this.endTick) - this.startTick;
+    }
+
+    workoutElapsed(now = this.clock()) {
+      return this.workoutAccumulatedMs +
+        (this.workoutRunningSince === null ? 0 : now - this.workoutRunningSince);
+    }
+
+    stamp(now = this.clock()) {
+      return { at: this.utc(), elapsedMs: this.elapsed(now) };
     }
 
     record(source, message, detail = {}) {
-      this.events.push({ at: new Date().toISOString(), source, message, ...detail });
-      if (this.events.length > 200) this.events.shift();
+      const event = { ...this.stamp(), source, message, ...detail };
+      this.events.append(event);
+      this.recentEvents.push(event);
+      if (this.recentEvents.length > 20) this.recentEvents.shift();
       this.onChange();
     }
 
-    resetControl(reason) {
-      if (this.pending) this.pending.finish(new Error(reason));
-      this.owned = false;
-      this.started = false;
+    transition(source, from, to, reason) {
+      if (from === to) return;
+      this.transitions.append({ ...this.stamp(), source, from, to, reason });
+      this.record(source, reason, { from, to });
+    }
+
+    setControl(state, reason) {
+      const previous = this.control;
+      if (previous !== state) {
+        const now = this.clock();
+        if (previous === CONTROL.RUNNING) {
+          this.workoutAccumulatedMs = this.workoutElapsed(now);
+          this.workoutRunningSince = null;
+        }
+        if (state === CONTROL.RUNNING) {
+          if (this.workoutStartedAt === null) this.workoutStartedAt = this.utc();
+          this.workoutRunningSince = now;
+        }
+      }
+      this.control = state;
+      this.transition("FTMS", previous, state, reason);
+    }
+
+    canRequest() {
+      return this.trainer.state === "Connected" && !this.pending && this.control === CONTROL.READ_ONLY;
+    }
+
+    canSetTarget() {
+      return this.trainer.state === "Connected" && !this.pending &&
+        [CONTROL.ACQUIRED, CONTROL.TARGET, CONTROL.RUNNING].includes(this.control);
+    }
+
+    canStart() {
+      return this.trainer.state === "Connected" && !this.pending && this.control === CONTROL.TARGET;
+    }
+
+    invalidateControl(reason, cause) {
+      const hadControl = this.target !== null || this.pending ||
+        [CONTROL.ACQUIRED, CONTROL.RUNNING, CONTROL.FAULT].includes(this.control);
+      if (this.pending) this.finish(this.pending, cause, reason);
       this.target = null;
       this.result = reason;
+      const uncertain = hadControl || cause === "loss" || cause === "permission-lost";
+      if (uncertain) {
+        this.warning = "Trainer state is uncertain. Physical resistance may remain applied.";
+      }
+      if (!this.endedAt) {
+        this.setControl(uncertain ? CONTROL.FAULT : CONTROL.DISCONNECTED, reason);
+      }
     }
 
     loseControl() {
-      if (this.pending) {
-        this.trainer.disconnect("FTMS control permission lost during command; reconnect trainer");
-        return;
-      }
-      this.resetControl("FTMS control permission lost");
-      this.record("FTMS", this.result);
+      this.trainer.disconnect("FTMS control permission lost. Reconnect trainer.", "permission-lost");
     }
 
     response(value) {
       const pending = this.pending;
-      if (!pending || value.byteLength !== 3 || value.getUint8(0) !== 0x80 ||
-          value.getUint8(1) !== pending.opcode || pending.reply !== null) {
-        this.record("FTMS", "Ignored unsolicited or malformed indication");
+      if (!pending || !pending.writeIssued || value.byteLength !== 3 || value.getUint8(0) !== 0x80 ||
+          value.getUint8(1) !== pending.opcode || pending.ack !== null) {
+        this.ftms.unexpectedAcknowledgements += 1;
+        const bytes = [];
+        for (let index = 0; index < Math.min(value.byteLength, 8); index += 1) {
+          bytes.push(value.getUint8(index));
+        }
+        this.record("FTMS", "Ignored unexpected acknowledgement", { bytes, length: value.byteLength });
         return;
       }
-      pending.reply = value.getUint8(2);
-      if (pending.written) pending.finish();
+      pending.ack = { ...this.stamp(), result: value.getUint8(2),
+        latencyMs: this.clock() - pending.sentTick };
+      this.ackLatency.add(pending.ack.latencyMs);
+      this.record("FTMS", "Matching acknowledgement received", { opcode: pending.opcode,
+        commandId: pending.id, acknowledgement: pending.ack });
+      if (pending.written) this.applyResponse(pending);
     }
 
     async requestControl() {
-      if (this.owned) throw new Error("FTMS control already acquired");
-      await this.command(new Uint8Array([0x00]), "Request Control");
+      if (!this.canRequest()) throw new Error("Control acquisition is unavailable");
+      return this.command(new Uint8Array([0x00]), "Request Control");
     }
 
     async setTarget(watts) {
       if (!Number.isInteger(watts) || watts < MIN_W || watts > MAX_W) {
         throw new Error("Target must be an integer from 60 to 150 W");
       }
-      if (!this.owned) throw new Error("Request FTMS control first");
+      if (!this.canSetTarget()) throw new Error("Target adjustment is unavailable");
       const payload = new Uint8Array([0x05, 0, 0]);
       new DataView(payload.buffer).setInt16(1, watts, true);
-      await this.command(payload, "Set Target Power " + watts + " W", watts);
+      return this.command(payload, "Set Target Power " + watts + " W", watts);
     }
 
     async start() {
-      if (!this.owned || this.target === null || this.started) {
-        throw new Error("Start/Resume requires control and a confirmed target");
-      }
-      await this.command(new Uint8Array([0x07]), "Start/Resume");
+      if (!this.canStart()) throw new Error("Start/Resume requires control and a confirmed target");
+      return this.command(new Uint8Array([0x07]), "Start/Resume");
     }
 
-    async command(payload, label, watts) {
-      if (this.pending) throw new Error("An FTMS command is already pending");
+    command(payload, label, watts = null) {
       const point = this.trainer.point;
-      if (this.trainer.state !== "Connected" || !point) throw new Error("Connect the trainer first");
       const opcode = payload[0];
-      try {
-        await new Promise((resolve, reject) => {
-          const pending = {
-            opcode, written: false, reply: null,
-            finish: (error) => {
-              if (this.pending !== pending) return;
-              clearTimeout(timer);
-              this.pending = null;
-              if (error) {
-                reject(error);
-                return;
-              }
-              const result = pending.reply;
-              if (result === 1) {
-                if (opcode === 0x00) this.owned = true;
-                if (opcode === 0x05) this.target = watts;
-                if (opcode === 0x07) this.started = true;
-                this.result = label + " acknowledged";
-                this.record("FTMS", this.result, { opcode, result });
-              } else {
-                if (result === 5) this.resetControl("Control not permitted");
-                const reason = { 2: "opcode not supported", 3: "invalid parameter",
-                  4: "operation failed", 5: "control not permitted" }[result] || "unknown result";
-                this.result = label + " rejected: " + reason;
-                this.record("FTMS", this.result, { opcode, result });
-              }
-              resolve();
-            },
-          };
-          const failLink = (message) => {
-            if (this.pending === pending) this.trainer.disconnect(message);
-          };
-          // Reconnect after an ambiguous failure so a late reply cannot confirm another write.
-          const timer = setTimeout(() => failLink(label + " timed out; reconnect trainer"), this.timeout);
-          this.pending = pending;
-          this.result = label + " pending";
-          this.record("FTMS", this.result, { opcode });
-          // Older Chrome builds expose only writeValue; the characteristic advertises write-with-response.
+      return new Promise((resolve) => {
+        const pending = { id: ++this.commandId, opcode, label, watts, prior: this.control,
+          writeIssued: false, written: false, ack: null, resolve };
+        pending.requested = this.stamp();
+        this.pending = pending;
+        this.result = label + " pending";
+        pending.timer = setTimeout(() => {
+          if (this.pending === pending) this.trainer.disconnect(label + " timed out. Reconnect trainer.", "timeout");
+        }, this.timeout);
+        if (opcode === 0) this.setControl(CONTROL.REQUESTING, this.result);
+        this.record("FTMS", this.result, { opcode, commandId: pending.id, watts });
+        // Chrome 86 can use the legacy write-with-response API.
+        Promise.resolve().then(() => {
+          if (this.pending !== pending) return;
           const write = point.writeValueWithResponse || point.writeValue;
-          Promise.resolve().then(() => {
-            if (this.pending === pending) return write.call(point, payload);
-          }).then(() => {
-            pending.written = true;
-            if (pending.reply !== null) pending.finish();
-          }).catch((error) => failLink(label + " write failed: " + error.message));
+          pending.sentTick = this.clock();
+          pending.sent = this.stamp(pending.sentTick);
+          pending.writeIssued = true;
+          this.ftms.sent += 1;
+          return write.call(point, payload);
+        }).then(() => {
+          if (this.pending !== pending) return;
+          pending.written = true;
+          if (pending.ack !== null) this.applyResponse(pending);
+        }).catch((error) => {
+          if (this.pending === pending) {
+            this.trainer.disconnect(label + " write failed: " + error.message, "write-failed");
+          }
         });
-      } catch (error) {
-        this.result = error.message;
-        this.record("FTMS", this.result, { opcode });
+      });
+    }
+
+    applyResponse(pending) {
+      const code = pending.ack.result;
+      if (code === 1) {
+        const state = pending.opcode === 0 ? CONTROL.ACQUIRED :
+          pending.opcode === 7 || pending.prior === CONTROL.RUNNING ? CONTROL.RUNNING : CONTROL.TARGET;
+        if (pending.opcode === 5) this.target = pending.watts;
+        this.finish(pending, "success", pending.label + " acknowledged");
+        this.setControl(state, this.result);
+        return;
       }
+      const reason = { 2: "opcode not supported", 3: "invalid parameter",
+        4: "operation failed", 5: "control not permitted" }[code] || "unknown result";
+      const message = pending.label + " rejected: " + reason;
+      this.finish(pending, "rejected", message);
+      if (code === 5 || code < 2 || code > 5) {
+        this.trainer.disconnect(message + ". Reconnect trainer.", "permission-lost");
+      } else {
+        this.setControl(pending.prior, message);
+      }
+    }
+
+    finish(pending, outcome, message) {
+      clearTimeout(pending.timer);
+      this.pending = null;
+      this.result = message;
+      if (outcome === "success") this.ftms.succeeded += 1;
+      else this.ftms.failed += 1;
+      if (outcome === "rejected") this.ftms.rejected += 1;
+      if (outcome === "timeout") this.ftms.timeouts += 1;
+      const entry = { id: pending.id, opcode: pending.opcode, label: pending.label,
+        requestedWatts: pending.watts, requested: pending.requested, sent: pending.sent || null, completed: this.stamp(),
+        writeCompleted: pending.written, acknowledgement: pending.ack, outcome, message };
+      this.commands.append(entry);
+      this.record("FTMS", message, { opcode: pending.opcode, commandId: pending.id, outcome });
+      pending.resolve(entry);
+    }
+
+    tick() {
+      if (this.startedAt === null || this.endedAt !== null) return;
+      const now = this.clock();
+      if (now < this.nextSample) return;
+      const missedSlots = Math.floor((now - this.nextSample) / 1000);
+      this.missedSampleSlots += missedSlots;
+      this.nextSample += (missedSlots + 1) * 1000;
+      const trainer = this.trainer.sample(["power", "cadence", "speed"], now);
+      const heart = this.heart.sample(["bpm"], now);
+      this.samples.append({ ...this.stamp(now), trainer, heart, control: this.control,
+        acknowledgedTargetWatts: this.target });
+    }
+
+    end() {
+      if (this.startedAt === null || this.endedAt !== null) return;
+      this.ending = { at: this.utc(), targetBeforeEndingWatts: this.target,
+        controlBeforeEnding: this.control, resistanceRelease: "unverified",
+        outcome: "Recording ended; manual trainer shutdown required if still active" };
+      this.endTick = this.clock();
+      this.endedAt = this.ending.at;
+      this.trainer.disconnect("Session ended by user", "session-ended");
+      this.heart.disconnect("Session ended by user");
+      this.warning = "Resistance release is unverified. Use the trainer’s manual end procedure or accessible power switch.";
+      this.setControl(CONTROL.ENDED, this.ending.outcome);
+    }
+
+    diagnostics() {
+      return {
+        version: "M5.2.1", schemaVersion: 1, exportedAt: this.utc(),
+        session: { startedAt: this.startedAt, endedAt: this.endedAt, elapsedMs: this.elapsed(),
+          samplePeriodMs: 1000, missedSampleSlots: this.missedSampleSlots },
+        workout: { startedAt: this.workoutStartedAt, elapsedMs: this.workoutElapsed() },
+        connections: { trainer: { devices: this.trainer.devices.slice(), state: this.trainer.state },
+          heart: { devices: this.heart.devices.slice(), state: this.heart.state } },
+        controlState: this.control, acknowledgedTargetWatts: this.target,
+        events: this.events.export(), samples: this.samples.export(), ftmsCommands: this.commands.export(),
+        pendingFtmsCommand: this.pending ? { id: this.pending.id, opcode: this.pending.opcode,
+          requestedWatts: this.pending.watts, requested: this.pending.requested, sent: this.pending.sent || null,
+          acknowledgement: this.pending.ack } : null,
+        transitions: this.transitions.export(), ending: this.ending || null,
+        quality: { trainer: this.trainer.summary(), heart: this.heart.summary(),
+          ftms: { ...this.ftms, acknowledgementLatencyMs: this.ackLatency.summary() } },
+        truncation: { samples: this.samples.dropped, events: this.events.dropped,
+          ftmsCommands: this.commands.dropped, transitions: this.transitions.dropped },
+        physicalState: { resistanceRelease: "unverified", warning: this.warning },
+      };
     }
   }
 
-  return { Prototype, decodeBike, decodeHeart, MIN_W, MAX_W, STALE_MS };
+  return { Prototype, decodeBike, decodeHeart, MIN_W, MAX_W, STALE_MS, CONTROL, SAMPLE_LIMIT };
 })();
 
 if (typeof module !== "undefined" && module.exports) module.exports = BikeBluetooth;

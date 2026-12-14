@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Bike Tracker M5.1</title>
+  <title>Bike Tracker M5.2.1</title>
   <link rel="stylesheet" href="style.css">
   <script defer src="bluetooth.js"></script>
   <script defer src="dashboard.js"></script>
@@ -12,7 +12,7 @@
   <main>
     <header>
       <h1>Bike Tracker</h1>
-      <p>M5.1 · Web Bluetooth diagnostics</p>
+      <p>M5.2.1 · Web Bluetooth diagnostics</p>
     </header>
     <p id="environment" role="status" hidden></p>
     <section aria-label="Bluetooth connections" class="connections">
@@ -20,11 +20,13 @@
         <h2>Trainer</h2>
         <p id="trainer-state" role="status">Disconnected</p>
         <button id="trainer">Connect Trainer</button>
+        <button id="trainer-reconnect" hidden>Reconnect Trainer</button>
       </div>
       <div>
         <h2>Heart rate</h2>
         <p id="heart-state" role="status">Disconnected</p>
         <button id="heart">Connect HR Monitor</button>
+        <button id="heart-reconnect" hidden>Reconnect HR Monitor</button>
       </div>
     </section>
     <section aria-label="Live telemetry">
@@ -34,15 +36,18 @@
         <div><dt>Trainer speed (km/h)</dt><dd id="speed">—</dd></div>
         <div><dt>Heart rate (BPM)</dt><dd id="bpm">—</dd></div>
       </dl>
-      <p class="quiet" id="telemetry">Trainer · 0 notifications · No valid telemetry</p>
+      <p class="quiet" id="trainer-quality"></p>
+      <p class="quiet" id="heart-quality"></p>
     </section>
     <section aria-labelledby="erg-title">
       <h2 id="erg-title">ERG control</h2>
       <p class="notice">Keep the trainer’s power switch accessible. Disconnecting or closing this page may leave resistance applied.</p>
+      <p id="warning" class="notice warning" role="alert" hidden></p>
       <p>Confirmed target <strong id="target">—</strong> <span class="quiet" id="ownership"></span></p>
       <div class="actions">
         <button id="request">Request Control</button>
         <button id="start">Start / Resume</button>
+        <button data-watts="60">60 W</button>
         <button data-watts="80">80 W</button>
         <button data-watts="100">100 W</button>
         <button data-watts="120">120 W</button>
@@ -50,12 +55,23 @@
         <button data-delta="10">+10 W</button>
       </div>
       <p id="result" role="status">No command sent</p>
+      <button id="end">End Session</button>
+      <div id="confirmation" class="confirmation" role="dialog"
+           aria-labelledby="confirmation-message" hidden>
+        <p id="confirmation-message"></p>
+        <div class="actions">
+          <button id="cancel">Cancel</button>
+          <button id="confirm">Confirm</button>
+        </div>
+      </div>
     </section>
     <section aria-labelledby="diagnostics-title">
       <div class="section-header">
         <h2 id="diagnostics-title">Diagnostics</h2>
         <button id="export">Export JSON</button>
       </div>
+      <p>Workout <strong id="workout-elapsed">00:00</strong></p>
+      <p>Diagnostics elapsed <strong id="elapsed">00:00</strong> · <span id="recording"></span></p>
       <ol id="events" aria-label="Recent events"></ol>
     </section>
   </main>

@@ -27,3 +27,22 @@ button:disabled { background: #283a3c; color: #b5c5c6; }
 .notice, #environment { color: #ffe0aa; }
 #events { max-height: 160px; overflow: auto; padding-left: 24px; margin: 0; overflow-wrap: anywhere; }
 @media (min-width: 640px) { .metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+
+.warning {
+  border-inline-start: 4px solid #ffbc64;
+  font-weight: bold;
+}
+
+.confirmation {
+  margin-top: 12px;
+  padding: 16px;
+  border: 2px solid #9ee8d5;
+  border-radius: 12px;
+  background: #10191a;
+  font-size: 1.25rem;
+}
+
+.confirmation button {
+  min-height: 56px;
+  min-width: 104px;
+}

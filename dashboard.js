@@ -1,29 +1,37 @@
 "use strict";
 
 (() => {
+  const { Prototype, MIN_W, MAX_W, STALE_MS } = BikeBluetooth;
   const byId = (id) => document.getElementById(id);
   const supported = window.isSecureContext && navigator.bluetooth &&
     typeof navigator.bluetooth.requestDevice === "function";
-  const { Prototype, MIN_W, MAX_W, STALE_MS } = BikeBluetooth;
   const app = new Prototype(navigator.bluetooth, { onChange: render });
   const targets = Array.from(document.querySelectorAll("[data-watts], [data-delta]"));
   let latestEvent;
+  let confirmation;
 
   function write(id, value) {
     const node = byId(id);
-    const label = String(value == null ? "—" : value);
+    const label = value == null ? "—" : String(value);
     if (node.textContent !== label) node.textContent = label;
   }
 
-  function linkButton(id, link, name) {
-    const button = byId(id);
-    button.disabled = !supported || Boolean(link.connecting);
-    write(id, (link.state === "Connected" ? "Disconnect " : "Connect ") + name);
-    let status = link.state;
-    if (link === app.heart && status === "Connected" && link.metric("bpm") === null) {
-      status += link.last === null ? " · Waiting for measurement" : " · No current BPM";
-    }
-    write(id + "-state", status);
+  function renderLink(id, link, name, now) {
+    const connected = link.state === "Connected";
+    const reconnect = byId(id + "-reconnect");
+    const unavailable = !supported || Boolean(app.endedAt) || link.state === "Connecting" ||
+      (!connected && Boolean(link.attempt));
+    byId(id).disabled = unavailable;
+    reconnect.hidden = connected || !link.selected || Boolean(app.endedAt);
+    reconnect.disabled = unavailable;
+    write(id, (connected ? "Disconnect " : link.selected ? "Choose " : "Connect ") + name);
+    write(id + "-state", link.state);
+    const age = link.last === null ? null : now - link.last;
+    const freshness = age === null ? "No valid telemetry" :
+      (age / 1000).toFixed(1) + " s since valid frame" + (age >= STALE_MS ? " · Stale" : "");
+    const stats = link.statistics;
+    write(id + "-quality", name + " · " + stats.received + " received · " +
+      stats.decoded + " decoded · " + stats.invalid + " invalid · " + freshness);
   }
 
   function targetFor(button) {
@@ -31,35 +39,47 @@
     return app.target === null ? null : app.target + Number(button.dataset.delta);
   }
 
-  function render() {
-    linkButton("trainer", app.trainer, "Trainer");
-    linkButton("heart", app.heart, "HR Monitor");
-    for (const field of ["power", "cadence", "speed"]) write(field, app.trainer.metric(field));
-    write("bpm", app.heart.metric("bpm"));
-    const last = app.trainer.last;
-    const age = last === null ? null : app.clock() - last;
-    const freshness = age === null ? "No valid telemetry" :
-      (age / 1000).toFixed(1) + " s since valid telemetry" + (age >= STALE_MS ? " · Stale" : "");
-    write("telemetry", "Trainer · " + app.trainer.count + " notifications · " + freshness);
-    write("target", app.target === null ? "—" : app.target + " W");
-    write("ownership", app.owned ? (app.started ? "· Control acquired · Start acknowledged" :
-      "· Control acquired") : "· No FTMS control");
-    write("result", app.result);
+  function formatElapsed(ms) {
+    const seconds = Math.floor(ms / 1000);
+    return String(Math.floor(seconds / 60)).padStart(2, "0") + ":" +
+      String(seconds % 60).padStart(2, "0");
+  }
 
-    const ready = app.trainer.state === "Connected" && !app.pending;
-    byId("request").disabled = !ready || app.owned;
-    byId("start").disabled = !ready || !app.owned || app.target === null || app.started;
+  function render() {
+    if (confirmation && !confirmation.valid()) closeConfirmation();
+    const now = app.clock();
+    renderLink("trainer", app.trainer, "Trainer", now);
+    renderLink("heart", app.heart, "HR Monitor", now);
+    for (const field of ["power", "cadence", "speed", "bpm"]) {
+      const link = field === "bpm" ? app.heart : app.trainer;
+      const reading = link.reading(field, now);
+      write(field, reading.status === "fresh" ?
+        reading.value.toFixed(field === "speed" ? 1 : 0) : reading.status === "stale" ? "Stale" : "—");
+    }
+    write("target", app.target === null ? null : app.target + " W");
+    write("ownership", "· " + app.control);
+    write("result", app.result);
+    byId("warning").hidden = !app.warning;
+    write("warning", app.warning);
+    write("elapsed", formatElapsed(app.elapsed(now)));
+    write("workout-elapsed", formatElapsed(app.workoutElapsed(now)));
+    write("recording", app.samples.entries.length + " samples" +
+      (app.samples.dropped ? " · Storage limit reached, " + app.samples.dropped + " samples omitted" : ""));
+
+    byId("request").disabled = Boolean(confirmation) || !app.canRequest();
+    byId("start").disabled = Boolean(confirmation) || !app.canStart();
+    byId("end").disabled = Boolean(confirmation) || app.startedAt === null || app.endedAt !== null;
     for (const button of targets) {
       const watts = targetFor(button);
-      button.disabled = !ready || !app.owned || watts === null || watts < MIN_W || watts > MAX_W;
+      button.disabled = Boolean(confirmation) || !app.canSetTarget() || watts === null || watts < MIN_W || watts > MAX_W;
     }
 
-    const event = app.events[app.events.length - 1];
+    const event = app.recentEvents[app.recentEvents.length - 1];
     if (event === latestEvent) return;
     latestEvent = event;
     const list = byId("events");
     list.textContent = "";
-    for (const entry of app.events.slice(-20).reverse()) {
+    for (const entry of app.recentEvents.slice().reverse()) {
       const row = document.createElement("li");
       row.textContent = entry.at.slice(11, 19) + " UTC · " + entry.source + " · " + entry.message;
       list.appendChild(row);
@@ -71,36 +91,76 @@
       if (link.state === "Connected") link.disconnect();
       else link.connect();
     };
-  }
-  function confirmCommand(message, command) {
-    if (window.confirm(message)) {
-      command().catch((error) => {
-        app.result = error.message;
-        app.record("FTMS", error.message);
-      });
-    }
+    byId(id + "-reconnect").onclick = () => link.connect(true);
   }
 
-  byId("request").onclick = () => confirmCommand(
-    "Request FTMS control of the Van Rysel HT RCR on firmware v0.107? Keep the power switch accessible.",
-    () => app.requestControl());
-  byId("start").onclick = () => confirmCommand(
-    "Send Start/Resume at the confirmed " + app.target + " W target? Resistance may change.",
-    () => app.start());
+  function runCommand(command) {
+    command().catch((error) => {
+      app.result = error.message;
+      app.record("FTMS", error.message);
+    });
+  }
+
+  function openConfirmation(message, trigger, valid, action) {
+    if (confirmation || !valid()) return;
+    confirmation = { trigger, valid, action };
+    write("confirmation-message", message);
+    byId("confirmation").hidden = false;
+    byId("cancel").focus();
+    render();
+  }
+
+  function closeConfirmation() {
+    const closed = confirmation;
+    confirmation = null;
+    byId("confirmation").hidden = true;
+    return closed;
+  }
+
+  function dismissConfirmation(accept) {
+    if (!confirmation) return;
+    const closed = closeConfirmation();
+    if (accept && closed.valid()) closed.action();
+    render();
+    if (!closed.trigger.disabled) closed.trigger.focus();
+  }
+
+  byId("cancel").onclick = () => dismissConfirmation(false);
+  byId("confirm").onclick = () => dismissConfirmation(true);
+  byId("confirmation").onkeydown = (event) => {
+    if (event.key === "Escape") dismissConfirmation(false);
+  };
+
+  byId("request").onclick = () => {
+    if (!confirmation && app.canRequest()) runCommand(() => app.requestControl());
+  };
+  byId("start").onclick = () => {
+    const target = app.target;
+    const attempt = app.trainer.attempt;
+    const action = app.trainerReconnected ? "Resume ERG after reconnecting" : "Start / Resume";
+    openConfirmation(action + " at " + target + " W? Resistance may change.", byId("start"),
+      () => app.canStart() && app.target === target && app.trainer.attempt === attempt,
+      () => runCommand(() => app.start()));
+  };
   for (const button of targets) {
     button.onclick = () => {
       const watts = targetFor(button);
-      confirmCommand("Send " + watts + " W to the trainer? Resistance may change.", () => app.setTarget(watts));
+      if (!confirmation && app.canSetTarget() && watts !== null && watts >= MIN_W && watts <= MAX_W) {
+        runCommand(() => app.setTarget(watts));
+      }
     };
   }
+  byId("end").onclick = () => openConfirmation(
+    "End recording and disconnect both devices? Resistance may remain applied. " +
+    "Use the trainer’s manual end procedure or accessible power switch.",
+    byId("end"), () => app.startedAt !== null && app.endedAt === null, () => app.end());
 
   byId("export").onclick = () => {
-    const data = { version: "M5.1", exportedAt: new Date().toISOString(), events: app.events };
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const blob = new Blob([JSON.stringify(app.diagnostics())], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "bike-tracker-m5.1-diagnostics.json";
+    link.download = "bike-tracker-m5.2.1-diagnostics.json";
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -118,6 +178,9 @@
       app.trainer.disconnect();
     }
   });
-  setInterval(render, 250);
+  setInterval(() => {
+    app.tick();
+    render();
+  }, 250);
   render();
 })();
