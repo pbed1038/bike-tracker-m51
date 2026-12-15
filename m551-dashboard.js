@@ -59,11 +59,15 @@
     const state = link.reading(field, now).status;
     const healthy = connected && state === "fresh";
     const label = id === "trainer" ? "Trainer" : "Heart Rate";
-    const status = healthy ? "✓ Connected" : connecting ? "◷ Connecting" :
-      connected ? state === "stale" ? "◷ Stale" : "◷ Waiting for data" : "× Disconnected";
-    const node = byId(id + "-state");
-    node.dataset.tone = healthy ? "good" : connecting || connected ? "wait" : "bad";
-    write(id + "-state", status);
+    const status = healthy ? "Connected" : connecting ? "Connecting" :
+      connected ? state === "stale" ? "Stale telemetry" : "Waiting for a valid measurement" :
+        link.connectionFailed ? "Connection failed" : "Disconnected";
+    const icon = byId(id + "-icon");
+    const tone = healthy ? "good" : connecting || connected ? "wait" : "bad";
+    if (icon.dataset.tone !== tone) icon.dataset.tone = tone;
+    if (icon.title !== status) icon.title = status;
+    write(id + "-icon", healthy ? "✓" : connecting ? "◷" : connected ? "!" : "×");
+    write(id + "-state", label + ": " + status);
     byId(id).setAttribute("aria-label", (connected ? "Disconnect " : "Choose ") + label);
     const available = supported && !connecting && app.endedAt === null && !confirmation && !isTransition();
     enabled(id, true, available);
@@ -281,7 +285,7 @@
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "bike-tracker-m5.5-diagnostics.json";
+    link.download = "bike-tracker-m5.5.1-diagnostics.json";
     document.body.appendChild(link);
     link.click();
     if (workout.state === STATE.ENDED) exported = true;

@@ -124,6 +124,7 @@ const BikeBluetooth = (() => {
       this.last = null;
       this.lastReceived = null;
       this.readings = {};
+      this.rawBpm = null;
       this.staleFields = {};
       this.frameError = null;
       this.suffixSeen = false;
@@ -143,6 +144,7 @@ const BikeBluetooth = (() => {
       const attempt = {};
       this.attempt = attempt;
       this.clearReadings();
+      this.connectionFailed = false;
       const reason = reuse ? "Reconnecting to selected device" : "Opening device chooser";
       if (this.kind === "Trainer") this.app.setControl(CONTROL.CONNECTING, reason);
       this.transition("Connecting", reason);
@@ -192,7 +194,10 @@ const BikeBluetooth = (() => {
           if (!this.current(attempt) && device.gatt.connected) device.gatt.disconnect();
         }
       } catch (error) {
-        if (this.current(attempt)) this.disconnect("Connection failed: " + error.message);
+        if (this.current(attempt)) {
+          this.connectionFailed = true;
+          this.disconnect("Connection failed: " + error.message);
+        }
       } finally {
         if (this.attempt === attempt && this.state !== "Connected") this.attempt = null;
         this.app.onChange();
@@ -261,6 +266,11 @@ const BikeBluetooth = (() => {
           }
         } else {
           data = decodeHeart(value);
+          // Keep the wire value even if the contact flags invalidate the measurement.
+          const rawBpm = value.getUint8(0) & 1 ? value.getUint16(1, true) : value.getUint8(1);
+          this.rawBpm = rawBpm;
+          if (rawBpm === 0) this.app.zeroHeartRate.append(this.app.stamp(now));
+          if (data.bpm === 0) data.bpm = null;
         }
         this.statistics.decoded += 1;
         this.last = now;
@@ -289,7 +299,7 @@ const BikeBluetooth = (() => {
       const measurements = {};
       for (const field of fields) {
         const reading = this.reading(field, now);
-        measurements[field] = reading;
+        measurements[field] = field === "bpm" ? { ...reading, rawValue: this.rawBpm } : reading;
         if (reading.status === "stale" && !this.staleFields[field]) {
           this.staleFields[field] = true;
           this.statistics.staleEvents += 1;
@@ -329,6 +339,7 @@ const BikeBluetooth = (() => {
       this.trainerReconnected = false;
       this.samples = new History(sampleLimit);
       this.missedSampleSlots = 0;
+      this.zeroHeartRate = new History(HISTORY_LIMIT);
       this.sampleIntervals = new IntervalStats();
       this.sampleDrift = new IntervalStats();
       this.lastSampleAt = null;
@@ -573,12 +584,13 @@ const BikeBluetooth = (() => {
 
     diagnostics() {
       return {
-        version: "M5.5", schemaVersion: 1, exportedAt: this.utc(),
+        version: "M5.5.1", schemaVersion: 1, exportedAt: this.utc(),
         session: { startedAt: this.startedAt, endedAt: this.endedAt, elapsedMs: this.elapsed(),
           samplePeriodMs: 1000, missedSampleSlots: this.missedSampleSlots },
         workout: this.workoutEngine ?
           { startedAt: this.workoutEngine.startedAt, elapsedMs: this.workoutEngine.elapsed() } :
           { startedAt: this.workoutStartedAt, elapsedMs: this.workoutElapsed() },
+        zeroHeartRate: { observations: this.zeroHeartRate.export(), omitted: this.zeroHeartRate.dropped },
         workoutSummary: this.workoutEngine ? this.workoutEngine.summary() : null,
         performance: { actualSampleCount: this.sampleCount, expectedSampleCount: this.sampleCount + this.missedSampleSlots,
           samplingIntervalMs: this.sampleIntervals.summary(), samplingDriftMs: this.sampleDrift.summary() },
