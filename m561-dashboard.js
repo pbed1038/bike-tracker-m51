@@ -34,6 +34,17 @@
   }
 
   let recording = null;
+  const chart = [];
+  const chartStats = { count: 0, totalMs: 0, maxMs: 0 };
+
+  function drawChart() {
+    const start = app.clock();
+    BikeChart.draw(byId("live-chart"), chart);
+    const ms = app.clock() - start;
+    chartStats.count += 1;
+    chartStats.totalMs += ms;
+    chartStats.maxMs = Math.max(chartStats.maxMs, ms);
+  }
   let starting = false;
   let exporting = false;
   let exportStatus = "";
@@ -54,6 +65,7 @@
     const data = app.diagnostics(includeSamples);
     data.performance.dashboardRenderMs = { count: renderTimes.count, maxMs: renderTimes.maxMs,
       meanMs: renderTimes.count ? renderTimes.totalMs / renderTimes.count : null };
+    data.performance.chartRenderMs = { ...chartStats };
     data.performance.longTasks = observer ? { ...longTasks } : null;
     if (recording) {
       data.workoutId = recording.identity.id;
@@ -112,7 +124,10 @@
   }
   function onSample(sample) {
     if (!recording || workout.startTick === null) return;
-    recording.append({ ...sample, workoutElapsedMs: app.clock() - workout.startTick });
+    const entry = { ...sample, workoutElapsedMs: app.clock() - workout.startTick };
+    recording.append(entry);
+    chart.push(BikeChart.point(entry, Date.parse(workout.startedAt)));
+    if (chart.length > BikeChart.LIMIT) chart.shift();
   }
   workout.onState = onWorkoutState;
   app.onSample = onSample;
@@ -152,7 +167,9 @@
     if (icon.title !== status) icon.title = status;
     write(id + "-icon", healthy ? "✓" : connecting ? "◷" : connected ? "!" : "×");
     write(id + "-state", label + ": " + status);
-    byId(id).setAttribute("aria-label", (connected ? "Disconnect " : "Choose ") + label);
+    const action = (connected ? "Disconnect " : "Choose ") + label;
+    byId(id).setAttribute("aria-label", action);
+    byId(id).title = action + " · " + status;
     const available = supported && !connecting && app.endedAt === null && !confirmation && !starting && !isTransition();
     enabled(id, true, available);
     enabled(id + "-reconnect", !connected && Boolean(link.selected) && app.endedAt === null, available);
@@ -218,7 +235,7 @@
       write("max-bpm", format(stats.measurements.bpm.max));
       write("avg-cadence", format(stats.measurements.cadence.average));
       write("avg-speed", format(stats.measurements.speed.average, 1));
-      write("work", stats.measurements.power.validMs ? format(stats.workKj) : "—");
+      write("distance", format(stats.estimatedDistanceKm, 2));
       write("calories", stats.measurements.power.validMs ? format(stats.estimatedKcal) : "—");
       write("elapsed", duration(stats.activeMs));
       write("current-time", formatClock(new Date()));
@@ -393,7 +410,7 @@
     try {
       if (recording && workout.startedAt) {
         const data = await recording.exportData();
-        BikeLocal.download("bike-tracker-m5.6-diagnostics.json", { ...data.diagnostics,
+        BikeLocal.download("bike-tracker-m5.6.1-diagnostics.json", { ...data.diagnostics,
           samples: data.samples, storage: data.storage, savedWorkout: data.workout });
         if (data.storage.missingCommittedTelemetry) {
           exportStatus = "Export contains only pending samples. Previously stored telemetry could not be read.";
@@ -401,7 +418,7 @@
           exported = true;
         }
       } else {
-        BikeLocal.download("bike-tracker-m5.6-diagnostics.json", diagnosticSnapshot(true));
+        BikeLocal.download("bike-tracker-m5.6.1-diagnostics.json", diagnosticSnapshot(true));
       }
     } catch (error) {
       exportStatus = "Export failed. " + error.message;
@@ -445,6 +462,7 @@
         workout.initialTarget = local.profile ? local.profile.defaultTargetWatts : 80;
         recording = null;
         exported = false;
+        chart.length = 0;
         exportStatus = "";
         byId("summary").hidden = true;
         render();
@@ -472,9 +490,12 @@
     });
   }
   app.onChange = render;
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && recording && workout.startedAt && !recording.ended) recording.flush("background");
+  });
   window.addEventListener("pagehide", (event) => {
     if (!event.persisted && recording && recording.store && !recording.saved && !recording.ended) {
-      recording.store.release(recording.identity).catch(() => {});
+      recording.flush("pagehide").then(() => recording.store.release(recording.identity)).catch(() => {});
     }
     if (event.persisted) {
       app.heart.disconnect();
@@ -487,6 +508,7 @@
     const now = app.clock();
     if (now - lastFrame >= 1000) {
       lastFrame = now;
+      drawChart();
       render();
     }
   }, 250);

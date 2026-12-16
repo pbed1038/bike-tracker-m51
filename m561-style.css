@@ -181,3 +181,34 @@ select, input {
   .profile-tools { flex: 1 1 100%; margin-left: 0; }
 }
 #summary-export-status:empty { display: none; }
+
+.metrics { gap: 11px; }
+@media (orientation: landscape) and (max-height: 450px) { .metrics { gap: 9px; } }
+@media (max-width: 375px) { .metrics { gap: 8px; } }
+.device-button { min-width: 44px; padding: 5px 8px; }
+.device-button svg { display: block; width: 23px; height: 23px; }
+.chart-space { width: 100%; height: 100%; min-height: 76px; min-width: 0; }
+main { grid-template-rows: auto auto auto minmax(76px, 1fr) auto auto; }
+.history-chart { display: block; width: 100%; height: 160px; }
+#local-content .history-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, auto)) 1.2em;
+  gap: 5px;
+  align-items: center;
+  font-size: .85rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.completed-icon { color: #9ee8d5; }
+.interrupted-icon { color: #ffd597; }
+@media (max-width: 360px) {
+  #local-content .history-row { font-size: .72rem; padding-inline: 5px; gap: 3px; }
+}
+.live-chart-frame { position: relative; min-height: 76px; min-width: 0; }
+.live-chart-frame canvas { position: absolute; inset: 0; }
+@media (orientation: landscape) and (max-height: 560px) {
+  .cell { min-height: 57px; min-height: clamp(57px, 13vh, 74px); }
+  .cell dd { font-size: 2rem; }
+  .cell div + div dd { font-size: 1.85rem; }
+  .cell .clock, .cell div + div .clock { font-size: 1.65rem; }
+}

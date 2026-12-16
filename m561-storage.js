@@ -1,7 +1,7 @@
 "use strict";
 
 const BikeStorage = (() => {
-  const VERSION = "M5.6";
+  const VERSION = "M5.6.1";
   const SCHEMA = 1;
   const LEASE_MS = 90000;
   const STORES = ["profiles", "workouts", "workoutSamples", "workoutDiagnostics",
@@ -120,6 +120,10 @@ const BikeStorage = (() => {
       startedAt: summary.startedAt, endedAt: summary.endedAt, summary };
   }
 
+  function hasRecoveryData(active) {
+    return Boolean(active.record && (active.sequence > 0 || active.record.summary.activeMs > 0));
+  }
+
   class Store {
     constructor(db, keyRange) {
       this.db = db;
@@ -223,6 +227,16 @@ const BikeStorage = (() => {
       });
     }
 
+    recordFinalTiming(id, durationMs) {
+      return this.write(["workoutDiagnostics"], async (store) => {
+        const table = store("workoutDiagnostics");
+        const row = await request(table.get(id));
+        if (!row || !row.data.performance || !row.data.performance.storage) return;
+        row.data.performance.storage.finalSaveMs = durationMs;
+        table.put(row);
+      });
+    }
+
     release(identity) {
       return this.write(["activeWorkoutCheckpoints"], async (store) => {
         const checkpoints = store("activeWorkoutCheckpoints");
@@ -242,10 +256,9 @@ const BikeStorage = (() => {
             current.checkpointAt !== active.checkpointAt || current.sequence !== active.sequence) {
           throw new Error("Workout changed or is still open in another tab. Refresh recovery.");
         }
-        if (save && !current.record) throw new Error("No workout data was checkpointed.");
+        if (save && !hasRecoveryData(current)) throw new Error("No workout data was checkpointed.");
         if (save) {
-          const status = current.record.status === "completed" ? "completed" : "interrupted";
-          store("workouts").add({ ...current.record, status });
+          store("workouts").add({ ...current.record, status: "interrupted" });
         } else {
           this.removeDetails(store, active.id);
         }
@@ -427,7 +440,7 @@ const BikeStorage = (() => {
     const workouts = new Set();
     for (const workout of records.workouts) {
       requireValid(workoutId(workout.id) && profiles.has(workout.profileId) && workout.schemaVersion === SCHEMA &&
-        ["completed", "interrupted"].includes(workout.status) && ["M5.5", "M5.5.1", VERSION].includes(workout.appVersion) &&
+        ["completed", "interrupted"].includes(workout.status) && ["M5.5", "M5.5.1", "M5.6", VERSION].includes(workout.appVersion) &&
         validSummary(workout.summary) && workout.startedAt === workout.summary.startedAt &&
         workout.endedAt === workout.summary.endedAt &&
         (workout.status !== "completed" || (workout.summary.state === "Ended" && date(workout.endedAt))),
@@ -470,6 +483,6 @@ const BikeStorage = (() => {
     return records;
   }
 
-  return { open, uuid, makeWorkout, profileRecord, validateBackup, legacy, VERSION };
+  return { open, uuid, makeWorkout, profileRecord, validateBackup, legacy, hasRecoveryData, VERSION };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = BikeStorage;

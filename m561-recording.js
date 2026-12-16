@@ -2,6 +2,7 @@
 
 const BikeRecording = (() => {
   const CHECKPOINT_MS = 30000;
+  const FIRST_DATA_MS = 5000;
 
   class Recording {
     constructor(store, identity, snapshot, notify, clock = () => performance.now()) {
@@ -14,7 +15,7 @@ const BikeRecording = (() => {
       this.sequence = 0;
       this.nextAt = clock() + CHECKPOINT_MS;
       this.inFlight = null;
-      this.queued = false;
+      this.queued = null;
       this.ended = false;
       this.saved = false;
       this.error = null;
@@ -26,7 +27,7 @@ const BikeRecording = (() => {
     }
 
     tick() {
-      if (!this.ended && this.clock() >= this.nextAt) this.flush();
+      if (!this.ended && this.clock() >= this.nextAt) this.flush("periodic");
     }
 
     end() {
@@ -37,17 +38,25 @@ const BikeRecording = (() => {
       return this.flush();
     }
 
-    flush() {
+    flush(reason = "lifecycle") {
       if (!this.store || this.saved) return Promise.resolve(this.saved);
-      this.nextAt = this.clock() + CHECKPOINT_MS;
       if (this.inFlight) {
-        this.queued = true;
+        this.queued = reason;
         return this.inFlight;
       }
       const batch = this.samples.slice();
       const final = this.ended;
       const snapshot = final ? this.final : this.snapshot(false);
       const start = this.clock();
+      this.nextAt = start + (!final && !this.stats.checkpoints && !batch.length ? FIRST_DATA_MS : CHECKPOINT_MS);
+      const committedSequence = this.sequence + Number(batch.length > 0);
+      if (snapshot.diagnostics && snapshot.diagnostics.performance) {
+        snapshot.diagnostics = { ...snapshot.diagnostics, performance: { ...snapshot.diagnostics.performance,
+          storage: { ...this.stats, lastCommit: final ? "final" : this.stats.checkpoints ? reason : "initial",
+            initialCheckpointCommitted: !final || this.stats.checkpoints > 0,
+            pendingSamples: 0, committedSequence, finalized: final },
+        } };
+      }
       this.error = null;
       this.inFlight = this.store.persist(this.identity, this.sequence, batch, snapshot.record,
         snapshot.diagnostics, snapshot.target, final).then(() => {
@@ -55,6 +64,10 @@ const BikeRecording = (() => {
         if (final) {
           this.saved = true;
           this.stats.finalSaveMs = elapsed;
+          if (this.store.recordFinalTiming) {
+            // The workout is already committed. This receipt is best effort.
+            this.store.recordFinalTiming(this.identity.id, elapsed).catch(() => {});
+          }
         } else {
           this.stats.checkpoints += 1;
           this.stats.checkpointTotalMs += elapsed;
@@ -70,9 +83,9 @@ const BikeRecording = (() => {
       }).then((success) => {
         this.inFlight = null;
         const queued = this.queued;
-        this.queued = false;
+        this.queued = null;
         this.notify();
-        if (queued && !final) return this.flush();
+        if (queued && !final) return this.flush(queued);
         return success;
       });
       this.notify();

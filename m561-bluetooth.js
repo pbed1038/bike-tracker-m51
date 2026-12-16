@@ -586,7 +586,7 @@ const BikeBluetooth = (() => {
 
     diagnostics(includeSamples = true) {
       return {
-        version: "M5.6", schemaVersion: 1, exportedAt: this.utc(),
+        version: "M5.6.1", schemaVersion: 1, exportedAt: this.utc(),
         session: { startedAt: this.startedAt, endedAt: this.endedAt, elapsedMs: this.elapsed(),
           samplePeriodMs: 1000, missedSampleSlots: this.missedSampleSlots },
         workout: this.workoutEngine ?

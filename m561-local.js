@@ -19,9 +19,9 @@ const BikeLocal = (() => {
     return node;
   }
 
-  function download(name, data) {
+  function download(name, data, mime = "application/json") {
     const link = document.createElement("a");
-    const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: "application/json" }));
+    const url = URL.createObjectURL(new Blob([mime === "application/json" ? JSON.stringify(data) : data], { type: mime }));
     link.href = url;
     link.download = name;
     document.body.appendChild(link);
@@ -112,7 +112,9 @@ const BikeLocal = (() => {
     async refreshProfiles() {
       const { profiles, selected } = await this.store.profiles();
       this.profiles = profiles;
-      this.setSelection(profiles.find((item) => item.id === selected && item.status === "active") || null);
+      const preferred = profiles.find((item) => item.id === selected && item.status === "active");
+      const fallback = profiles.find((item) => item.status === "active");
+      this.setSelection(preferred || fallback || null);
     }
 
     setSelection(profile) {
@@ -185,7 +187,7 @@ const BikeLocal = (() => {
     }
 
     manage() {
-      const content = this.screen("Manage Profiles");
+      const content = this.screen(this.profile ? "Manage Profiles" : "Set up Bike Tracker");
       if (this.error) element("p", this.error, content);
       const actions = element("div", null, content);
       actions.className = "local-actions";
@@ -221,7 +223,7 @@ const BikeLocal = (() => {
           }));
         }
       }
-      if (!this.profiles.length) this.profileForm();
+
     }
 
     profileForm(profile) {
@@ -244,10 +246,7 @@ const BikeLocal = (() => {
       const color = input("Color (optional, e.g. #36a994)", "text", profile && profile.color || "");
       const save = element("button", "Save profile", form);
       save.type = "submit";
-      button("Back to profiles", form, () => {
-        if (this.profiles.length) this.manage();
-        else this.overlay.hidden = true;
-      });
+      button("Back to profiles", form, () => this.manage());
       form.onsubmit = (event) => {
         event.preventDefault();
         this.perform(async () => {
@@ -297,11 +296,18 @@ const BikeLocal = (() => {
         const page = await local.store.history(profileId, before);
         for (const record of page.records) {
           const summary = record.summary;
-          const bpm = summary.measurements.bpm.average;
-          button(new Date(record.startedAt).toLocaleString() + " · " + duration(summary.activeMs) + " · " +
-            number(summary.measurements.power.average) + " W · " + (bpm === null ? "" : number(bpm) + " bpm · ") +
-            number(summary.workKj, 1) + " kJ · " + record.status, element("li", null, list),
-          () => local.perform(() => local.workoutDetail(record.id, profileId)));
+          const start = new Date(record.startedAt);
+          const row = button(null, element("li", null, list), () => local.perform(() => local.workoutDetail(record.id, profileId)));
+          row.className = "history-row";
+          element("span", start.toLocaleDateString(), row);
+          element("span", start.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), row);
+          element("span", number(summary.estimatedDistanceKm, 2) + " km", row);
+          element("span", duration(summary.activeMs), row);
+          const complete = record.status === "completed";
+          const icon = element("span", complete ? "✓" : "⚠", row);
+          icon.className = complete ? "completed-icon" : "interrupted-icon";
+          icon.setAttribute("aria-hidden", "true");
+          element("span", complete ? "Completed" : "Interrupted", row).className = "visually-hidden";
         }
         before = page.next;
         more.hidden = !before;
@@ -310,13 +316,23 @@ const BikeLocal = (() => {
     }
 
     async workoutDetail(id, profileId) {
-      const detail = await this.store.detail(id, false);
+      const detail = await this.store.detail(id);
       if (!detail.workout) throw new Error("Workout is unavailable.");
       const content = this.screen("Saved Workout");
       button("Back to history", content, () => this.perform(() => this.history(profileId)));
+      const chart = element("canvas", null, content);
+      chart.className = "history-chart";
+      chart.setAttribute("role", "img");
+      chart.setAttribute("aria-label", "Recorded power, acknowledged target and heart rate. Amber shading indicates pauses.");
+      const points = BikeChart.historical(detail.chunks, detail.workout.startedAt);
+      BikeChart.draw(chart, points);
       showDetails(content, detail.workout);
       const actions = element("div", null, content);
       actions.className = "local-actions";
+      button("Download FIT", actions, () => this.perform(() => {
+        download(BikeFit.filename(detail.workout.startedAt),
+          BikeFit.encode(detail.workout, detail.chunks, detail.diagnostics), "application/octet-stream");
+      }));
       button("Export workout JSON", actions, () => this.perform(async () => {
         const full = await this.store.detail(id);
         if (!full.workout) throw new Error("Workout is unavailable.");
@@ -352,30 +368,40 @@ const BikeLocal = (() => {
       const content = this.screen("Workout Recovery");
       const profile = this.profiles.find((item) => item.id === active.profileId);
       element("p", profile ? profile.displayName : "Profile unavailable", content);
-      if (active.record) {
-        element("p", "Last checkpoint " + new Date(active.checkpointAt).toLocaleString() +
-          ". Measurements after that checkpoint may be missing.", content);
-        showDetails(content, { ...active.record, status: active.record.status === "completed" ? "completed" : "interrupted" });
-        button("Export recovered data", content, () => this.perform(async () => {
-          const { diagnostics, chunks } = await this.store.detail(active.id);
-          download("bike-tracker-recovered-" + active.id + ".json", { formatVersion: 1,
-            workout: { ...active.record, status: active.record.status === "completed" ? "completed" : "interrupted" },
-            chunks: chunks.filter((chunk) => chunk.sequence < active.sequence), diagnostics, checkpointAt: active.checkpointAt });
-        }));
-      } else element("p", "The start at " + new Date(active.reservedAt).toLocaleString() +
-        " did not reach a recorded checkpoint.", content);
+      const summary = active.record && active.record.summary;
+      const meaningful = BikeStorage.hasRecoveryData(active);
       const leased = active.leaseUntil > Date.now();
-      if (leased) element("p", "This workout may be open in another tab. Close that tab or wait for its storage lease to expire, then refresh.", content);
-      button("Refresh recovery", content, () => this.perform(() => this.recovery()));
-      if (!leased) {
-        if (active.record) button("Save as interrupted workout", content, () => this.perform(async () => {
-          await this.store.resolve(active, true);
-          await this.recovery();
-        }));
-        button("Discard", content, () => this.confirm("Discard this recovery checkpoint and its telemetry?",
-          async () => { await this.store.resolve(active, false); await this.recovery(); },
-          () => this.perform(() => this.recovery())));
+      element("p", "Started " + new Date(summary ? summary.startedAt : active.reservedAt).toLocaleString(), content);
+      if (summary) {
+        element("p", duration(summary.activeMs) + " active · " + number(summary.estimatedDistanceKm, 2) +
+          " km · " + number(summary.estimatedKcal, 1) + " kcal estimated", content);
+        element("p", "Last successful checkpoint " + new Date(active.checkpointAt).toLocaleString() +
+          ". Recent measurements may be missing.", content);
       }
+      if (!meaningful) element("p", "No workout data to save.", content);
+      const actions = element("div", null, content);
+      actions.className = "local-actions";
+      button("Save Workout", actions, () => this.perform(async () => {
+        await this.store.resolve(active, true);
+        await this.recovery();
+      })).disabled = leased || !meaningful;
+      button("Discard", actions, () => this.confirm("Discard this recovery checkpoint and its telemetry?",
+        async () => { await this.store.resolve(active, false); await this.recovery(); },
+        () => this.perform(() => this.recovery()))).disabled = leased;
+      if (leased) {
+        element("p", "Waiting for the previous recording tab to release the workout.", content);
+        clearTimeout(this.recoveryTimer);
+        this.recoveryTimer = setTimeout(() => {
+          if (!this.overlay.hidden && byId("local-title").textContent === "Workout Recovery" && this.active === active) {
+            this.perform(() => this.recovery());
+          }
+        }, Math.min(3000, active.leaseUntil - Date.now() + 100));
+      }
+      if (meaningful && !leased) button("Export recovered JSON", content, () => this.perform(async () => {
+        const { diagnostics, chunks } = await this.store.detail(active.id);
+        download("bike-tracker-recovered-" + active.id + ".json", { formatVersion: 1,
+          workout: { ...active.record, status: "interrupted" }, chunks, diagnostics, checkpointAt: active.checkpointAt });
+      }));
     }
 
     importForm(legacy) {

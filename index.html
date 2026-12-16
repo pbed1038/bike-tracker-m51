@@ -4,23 +4,25 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#10191a">
-  <meta name="bike-tracker-version" content="M5.6">
-  <title>Bike Tracker M5.6</title>
-  <link rel="manifest" href="m56-app.webmanifest">
-  <link rel="icon" href="m56-icon-192.png">
-  <link rel="stylesheet" href="m56-style.css">
-  <script defer src="m56-bluetooth.js"></script>
-  <script defer src="m56-workout.js"></script>
-  <script defer src="m56-updates.js"></script>
-  <script defer src="m56-storage.js"></script>
-  <script defer src="m56-recording.js"></script>
-  <script defer src="m56-local.js"></script>
-  <script defer src="m56-dashboard.js"></script>
+  <meta name="bike-tracker-version" content="M5.6.1">
+  <title>Bike Tracker M5.6.1</title>
+  <link rel="manifest" href="m561-app.webmanifest">
+  <link rel="icon" href="m561-icon-192.png">
+  <link rel="stylesheet" href="m561-style.css">
+  <script defer src="m561-bluetooth.js"></script>
+  <script defer src="m561-workout.js"></script>
+  <script defer src="m561-updates.js"></script>
+  <script defer src="m561-storage.js"></script>
+  <script defer src="m561-recording.js"></script>
+  <script defer src="m561-chart.js"></script>
+  <script defer src="m561-fit.js"></script>
+  <script defer src="m561-local.js"></script>
+  <script defer src="m561-dashboard.js"></script>
 </head>
 <body>
   <main>
     <header>
-      <h1>Bike Tracker <small>M5.6</small></h1>
+      <h1>Bike Tracker <small>M5.6.1</small></h1>
       <span id="state" role="status">Ready</span>
       <nav class="profile-tools" aria-label="Local workouts">
         <select id="profile-select" aria-label="Active profile" disabled></select>
@@ -32,7 +34,7 @@
     <section class="controls" aria-label="Session controls">
       <div class="connections" role="group" aria-label="Bluetooth connections">
         <div class="device">
-          <button id="trainer">Trainer</button>
+          <button id="trainer" class="device-button" aria-label="Choose Trainer" title="Choose Trainer"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="6" cy="17" r="4"/><circle cx="18" cy="17" r="4"/><path d="M6 17l4-8 4 8H6m7-12h4l3 5M8 9h4"/></svg></button>
           <span class="device-state">
             <span id="trainer-icon" class="device-icon" aria-hidden="true">×</span>
             <span id="trainer-state" class="visually-hidden" role="status">Trainer: disconnected</span>
@@ -40,7 +42,7 @@
           <button id="trainer-reconnect" hidden>Reconnect Trainer</button>
         </div>
         <div class="device">
-          <button id="heart">Heart Rate</button>
+          <button id="heart" class="device-button" aria-label="Choose Heart Rate" title="Choose Heart Rate"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 21S2 15 2 8a5 5 0 0 1 10-1 5 5 0 0 1 10 1c0 7-10 13-10 13Z"/><path d="M4 12h4l2-4 3 8 2-4h5"/></svg></button>
           <span class="device-state">
             <span id="heart-icon" class="device-icon" aria-hidden="true">×</span>
             <span id="heart-state" class="visually-hidden" role="status">Heart Rate: disconnected</span>
@@ -70,15 +72,15 @@
         <div><dt>Max HR&nbsp;<small>bpm</small></dt><dd id="max-bpm">—</dd></div>
       </dl>
       <dl class="cell">
-        <div><dt>Cadence&nbsp;<small>rpm</small></dt><dd id="cadence">—</dd></div>
-        <div><dt>Avg Cadence&nbsp;<small>rpm</small></dt><dd id="avg-cadence">—</dd></div>
-      </dl>
-      <dl class="cell">
         <div><dt>Trainer Speed&nbsp;<small>km/h</small></dt><dd id="speed">—</dd></div>
         <div><dt>Avg Speed&nbsp;<small>km/h</small></dt><dd id="avg-speed">—</dd></div>
       </dl>
       <dl class="cell">
-        <div><dt>Work&nbsp;<small>kJ</small></dt><dd id="work">—</dd></div>
+        <div><dt>Cadence&nbsp;<small>rpm</small></dt><dd id="cadence">—</dd></div>
+        <div><dt>Avg Cadence&nbsp;<small>rpm</small></dt><dd id="avg-cadence">—</dd></div>
+      </dl>
+      <dl class="cell">
+        <div><dt>Distance&nbsp;<small>km</small></dt><dd id="distance">—</dd></div>
         <div><dt>Est. Calories&nbsp;<small>kcal</small></dt><dd id="calories">—</dd></div>
       </dl>
       <dl class="cell">
@@ -86,7 +88,7 @@
         <div><dt>Current Time</dt><dd class="clock" id="current-time">—</dd></div>
       </dl>
     </section>
-    <div class="chart-space" aria-hidden="true"></div>
+    <div class="live-chart-frame"><canvas id="live-chart" class="chart-space" role="img" aria-label="Workout chart. Power, acknowledged target and heart rate over elapsed time. Amber shading indicates pauses."></canvas></div>
     <div class="status">
       <p id="status" role="status"></p>
       <p id="storage-status" role="status"></p>
