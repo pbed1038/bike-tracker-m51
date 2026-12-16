@@ -23,7 +23,7 @@ const BikeAppUpdates = (() => {
       button.textContent = activated ? "Reload to update" : "Apply update";
       status.textContent = failed ? "Offline caching is unavailable. You can continue online." :
         applying ? "Preparing update…" : !safe ?
-          "Update available. End the session and export diagnostics before updating." :
+          "Update available. Finish saving the workout or resolve recovery before updating." :
           "Bike Tracker update available.";
     }
 

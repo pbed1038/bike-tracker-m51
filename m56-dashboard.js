@@ -6,8 +6,8 @@
   const byId = (id) => document.getElementById(id);
   const supported = window.isSecureContext && navigator.bluetooth &&
     typeof navigator.bluetooth.requestDevice === "function";
-  const app = new Prototype(navigator.bluetooth);
-  const workout = new Workout(app, BikeBluetooth);
+  let app = new Prototype(navigator.bluetooth);
+  let workout = new Workout(app, BikeBluetooth);
   const targets = Array.from(document.querySelectorAll("[data-watts], [data-delta]"));
   let confirmation;
   let exported = false;
@@ -32,6 +32,90 @@
   } catch {
     observer = null;
   }
+
+  let recording = null;
+  let starting = false;
+  let exporting = false;
+  let exportStatus = "";
+  let temporaryAvailable = false;
+  let temporaryMode = false;
+  const local = new BikeLocal.Local({
+    render,
+    editable: () => !starting && [STATE.READY, STATE.ENDED].includes(workout.state) &&
+      (!recording || recording.saved || (!recording.store && exported)),
+    profile: (profile) => { if (workout.state === STATE.READY) workout.initialTarget = profile ? profile.defaultTargetWatts : 80; },
+  });
+
+  function mayStart() {
+    return !local.loading && !local.busy && !local.active && Boolean(local.profile) && !starting;
+  }
+
+  function diagnosticSnapshot(includeSamples) {
+    const data = app.diagnostics(includeSamples);
+    data.performance.dashboardRenderMs = { count: renderTimes.count, maxMs: renderTimes.maxMs,
+      meanMs: renderTimes.count ? renderTimes.totalMs / renderTimes.count : null };
+    data.performance.longTasks = observer ? { ...longTasks } : null;
+    if (recording) {
+      data.workoutId = recording.identity.id;
+      data.profileId = recording.identity.profileId;
+      data.performance.storage = { ...recording.stats, pendingSamples: recording.samples.length };
+    }
+    return data;
+  }
+
+  async function startWorkout(attempt) {
+    if (!mayStart()) return;
+    starting = true;
+    const identity = { id: BikeStorage.uuid(), profileId: local.profile.id, owner: local.owner };
+    let reserved = false;
+    render();
+    try {
+      if (local.store && !temporaryMode) {
+        await local.store.reserve(identity);
+        reserved = true;
+      } else if (local.store) {
+        local.active = await local.store.active();
+        if (local.active) throw new Error("Resolve the workout already open in this browser before starting another.");
+      }
+      if (app.trainer.attempt !== attempt || !workout.readyToRun()) return;
+      recording = new BikeRecording.Recording(temporaryMode ? null : local.store, identity, (final) => {
+        const diagnostics = diagnosticSnapshot(false);
+        delete diagnostics.samples;
+        return { record: BikeStorage.makeWorkout(identity.id, identity.profileId, diagnostics.workoutSummary,
+          final ? "completed" : "recording"), diagnostics, target: workout.lastTarget };
+      }, render, () => app.clock());
+      const started = await workout.run();
+      if (started) reserved = false;
+      else recording = null;
+    } catch (error) {
+      local.error = error.message || String(error);
+      if (!reserved && local.store) {
+        try {
+          local.active = await local.store.active();
+          temporaryAvailable = !local.active && error.name === "QuotaExceededError";
+        }
+        catch (_) { /* Keep the original error visible. */ }
+      }
+    } finally {
+      if (reserved) {
+        try { await local.store.release(identity); }
+        catch (error) { local.error = error.message || String(error); }
+      }
+      starting = false;
+      render();
+    }
+  }
+
+  function onWorkoutState(state) {
+    if (!recording || ![STATE.RUNNING, STATE.PAUSED].includes(state)) return;
+    Promise.resolve().then(() => { if (recording && !recording.ended) recording.flush(); });
+  }
+  function onSample(sample) {
+    if (!recording || workout.startTick === null) return;
+    recording.append({ ...sample, workoutElapsedMs: app.clock() - workout.startTick });
+  }
+  workout.onState = onWorkoutState;
+  app.onSample = onSample;
 
   function write(id, value) {
     const node = byId(id);
@@ -69,7 +153,7 @@
     write(id + "-icon", healthy ? "✓" : connecting ? "◷" : connected ? "!" : "×");
     write(id + "-state", label + ": " + status);
     byId(id).setAttribute("aria-label", (connected ? "Disconnect " : "Choose ") + label);
-    const available = supported && !connecting && app.endedAt === null && !confirmation && !isTransition();
+    const available = supported && !connecting && app.endedAt === null && !confirmation && !starting && !isTransition();
     enabled(id, true, available);
     enabled(id + "-reconnect", !connected && Boolean(link.selected) && app.endedAt === null, available);
   }
@@ -85,7 +169,7 @@
   }
 
   function canTarget(watts) {
-    return !confirmation && watts !== null && watts >= MIN_W && watts <= MAX_W &&
+    return !confirmation && !starting && watts !== null && watts >= MIN_W && watts <= MAX_W &&
       (workout.state === STATE.READY || workout.canAdjust);
   }
 
@@ -100,6 +184,8 @@
     }
     write("recording", duration(app.elapsed()) + " diagnostic time · " + app.sampleCount + " samples · " +
       app.missedSampleSlots + " missed · " + app.samples.dropped + " omitted");
+    write("storage-quality", recording ? recording.stats.checkpoints + " checkpoints · " +
+      recording.stats.failures + " storage failures · " + recording.samples.length + " pending samples" : "");
     const event = app.recentEvents[app.recentEvents.length - 1];
     if (event === latestEvent) return;
     latestEvent = event;
@@ -142,12 +228,31 @@
       const paused = state === STATE.PAUSED;
       const ended = state === STATE.ENDED;
       const available = !confirmation;
-      enabled("start", ready, available && workout.readyToRun());
+      enabled("start", ready, available && mayStart() && workout.readyToRun());
+      enabled("temporary-session", ready && temporaryAvailable, ready && temporaryAvailable &&
+        !starting && !local.busy && !local.active);
+      local.controls(local.callbacks.editable() && available);
+      const saved = recording && recording.saved;
+      const fallback = recording && !recording.store && exported;
+      const retry = Boolean(ended && recording && recording.error);
+      for (const id of ["retry-save", "summary-retry-save"]) {
+        enabled(id, retry, retry && !exporting && !recording.inFlight);
+      }
+      write("export-status", exportStatus);
+      write("summary-export-status", exportStatus);
+      const storageStatus = local.loading ? "Opening local storage…" :
+        recording && recording.error ? "Workout storage failed. " + recording.error.message :
+        ended && saved ? "Workout saved" : ended && recording && recording.inFlight ? "Saving workout…" :
+        ended && recording && !recording.store && !exported ? "Export the workout before starting another." :
+        local.active ? "Resolve the previous workout before starting." :
+        local.error || (!local.profile ? "Choose or create a profile to start." : "");
+      write("storage-status", storageStatus);
+      write("summary-storage-status", storageStatus);
       enabled("pause", running, running && available && !app.pending);
       enabled("continue", paused, available && workout.readyToRun());
       enabled("end", running || paused, available && (running || paused));
       enabled("save", ended);
-      enabled("new", ended, ended && exported);
+      enabled("new", ended, Boolean(ended && (saved || fallback) && !local.busy && !exporting));
       for (const button of targets) {
         const watts = targetFor(button);
         button.disabled = !canTarget(watts);
@@ -159,7 +264,7 @@
         paused || ready ? workout.message : "", app.warning];
       write("status", [...new Set(messages.filter(Boolean))].join(" · ") ||
         (ready ? (supported ? "Starting target " + workout.initialTarget + " W" : "Bluetooth requires trusted HTTPS and supported Chrome.") :
-          ended && !exported ? "Export the workout before starting a new session." : ""));
+          ""));
       if (!byId("diagnostics").hidden) renderDiagnostics();
       refreshUpdate();
     } finally {
@@ -195,14 +300,15 @@
     if (!closed.trigger.disabled && !closed.trigger.hidden) closed.trigger.focus();
   }
 
-  for (const [id, link] of [["trainer", app.trainer], ["heart", app.heart]]) {
+  for (const [id, field] of [["trainer", "trainer"], ["heart", "heart"]]) {
     byId(id).onclick = () => {
+      const link = app[field];
       if (byId(id).disabled) return;
       if (link.state === "Connected") link.disconnect();
       else link.connect();
     };
     byId(id + "-reconnect").onclick = () => {
-      if (!byId(id + "-reconnect").disabled) link.connect(true);
+      if (!byId(id + "-reconnect").disabled) app[field].connect(true);
     };
   }
   byId("cancel").onclick = () => dismissConfirmation(false);
@@ -214,8 +320,9 @@
   function confirmRun(id, state, watts, message) {
     const attempt = app.trainer.attempt;
     openConfirmation(message + " at " + watts + " W? Resistance may change.", byId(id),
-      () => app.trainer.attempt === attempt && workout.state === state && workout.readyToRun(),
-      () => workout.run().then(render));
+      () => app.trainer.attempt === attempt && workout.state === state && workout.readyToRun() &&
+        (state !== STATE.READY || mayStart()),
+      () => state === STATE.READY ? startWorkout(attempt) : workout.run().then(render));
   }
 
   byId("start").onclick = () => confirmRun("start", STATE.READY, workout.initialTarget, "Start Session");
@@ -226,7 +333,9 @@
     "End the workout and disconnect both devices? Trainer resistance may remain applied.",
     byId("end"), () => [STATE.RUNNING, STATE.PAUSED].includes(workout.state), () => {
       workout.end();
+      if (recording) recording.end();
       showSummary();
+      render();
     });
   for (const button of targets) {
     button.onclick = () => {
@@ -276,22 +385,30 @@
     byId("summary-close").focus();
   }
 
-  function exportFile() {
-    const data = app.diagnostics();
-    data.performance.dashboardRenderMs = { count: renderTimes.count, maxMs: renderTimes.maxMs,
-      meanMs: renderTimes.count ? renderTimes.totalMs / renderTimes.count : null };
-    data.performance.longTasks = observer ? longTasks : null;
-    const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "bike-tracker-m5.5.1-diagnostics.json";
-    document.body.appendChild(link);
-    link.click();
-    if (workout.state === STATE.ENDED) exported = true;
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  async function exportFile() {
+    if (exporting) return;
+    exporting = true;
+    exportStatus = "";
     render();
+    try {
+      if (recording && workout.startedAt) {
+        const data = await recording.exportData();
+        BikeLocal.download("bike-tracker-m5.6-diagnostics.json", { ...data.diagnostics,
+          samples: data.samples, storage: data.storage, savedWorkout: data.workout });
+        if (data.storage.missingCommittedTelemetry) {
+          exportStatus = "Export contains only pending samples. Previously stored telemetry could not be read.";
+        } else if (workout.state === STATE.ENDED) {
+          exported = true;
+        }
+      } else {
+        BikeLocal.download("bike-tracker-m5.6-diagnostics.json", diagnosticSnapshot(true));
+      }
+    } catch (error) {
+      exportStatus = "Export failed. " + error.message;
+    } finally {
+      exporting = false;
+      render();
+    }
   }
 
   byId("diagnostics").hidden = true;
@@ -306,7 +423,34 @@
   byId("save").onclick = showSummary;
   byId("export").onclick = exportFile;
   byId("summary-export").onclick = exportFile;
-  byId("new").onclick = () => { if (workout.state === STATE.ENDED && exported) window.location.reload(); };
+  byId("temporary-session").onclick = () => {
+    if (byId("temporary-session").disabled) return;
+    temporaryAvailable = false;
+    temporaryMode = true;
+    local.error = "Temporary workout mode. Export the workout manually after ending.";
+    render();
+  };
+  byId("retry-save").onclick = byId("summary-retry-save").onclick = () => { if (recording && recording.ended) recording.flush(); };
+  byId("new").onclick = () => {
+    if (!byId("new").disabled && workout.state === STATE.ENDED && !local.busy && !exporting) {
+      if (!local.store) {
+        // Keep temporary profiles available for the next in-memory session.
+        app = new Prototype(navigator.bluetooth);
+        app.onChange = render;
+        app.onSample = onSample;
+        latestEvent = null;
+        lastFrame = -Infinity;
+        workout = new Workout(app, BikeBluetooth);
+        workout.onState = onWorkoutState;
+        workout.initialTarget = local.profile ? local.profile.defaultTargetWatts : 80;
+        recording = null;
+        exported = false;
+        exportStatus = "";
+        byId("summary").hidden = true;
+        render();
+      } else window.location.reload();
+    }
+  };
   if (!supported) {
     byId("environment").hidden = false;
     write("environment", "Open Bike Tracker over trusted HTTPS in a browser with Web Bluetooth.");
@@ -315,10 +459,12 @@
   if (typeof BikeAppUpdates !== "undefined" && navigator.serviceWorker) {
     refreshUpdate = BikeAppUpdates.setup(navigator.serviceWorker, {
       panel: byId("app-update"), status: byId("app-update-status"), button: byId("app-update-action"),
-      canApply: () => !confirmation && !app.pending &&
+      canApply: () => !confirmation && !app.pending && !starting && !exporting &&
+        !local.loading && !local.busy && !local.active &&
         app.trainer.state === "Disconnected" && app.heart.state === "Disconnected" &&
         !app.trainer.attempt && !app.heart.attempt &&
-        (app.startedAt === null || (workout.state === STATE.ENDED && exported)),
+        (app.startedAt === null || (workout.state === STATE.ENDED && recording &&
+          (recording.saved || (!recording.store && exported)))),
       reload: () => window.location.reload(),
       onVisible: (check) => document.addEventListener("visibilitychange", () => {
         if (!document.hidden) check();
@@ -327,6 +473,9 @@
   }
   app.onChange = render;
   window.addEventListener("pagehide", (event) => {
+    if (!event.persisted && recording && recording.store && !recording.saved && !recording.ended) {
+      recording.store.release(recording.identity).catch(() => {});
+    }
     if (event.persisted) {
       app.heart.disconnect();
       app.trainer.disconnect();
@@ -334,6 +483,7 @@
   });
   setInterval(() => {
     app.tick();
+    if (recording && workout.startedAt) recording.tick();
     const now = app.clock();
     if (now - lastFrame >= 1000) {
       lastFrame = now;
@@ -341,4 +491,5 @@
     }
   }, 250);
   render();
+  local.initialize().catch((error) => { local.error = error.message; render(); });
 })();

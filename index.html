@@ -4,21 +4,30 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#10191a">
-  <meta name="bike-tracker-version" content="M5.5.1">
-  <title>Bike Tracker M5.5.1</title>
-  <link rel="manifest" href="m551-app.webmanifest">
-  <link rel="icon" href="m551-icon-192.png">
-  <link rel="stylesheet" href="m551-style.css">
-  <script defer src="m551-bluetooth.js"></script>
-  <script defer src="m551-workout.js"></script>
-  <script defer src="m551-updates.js"></script>
-  <script defer src="m551-dashboard.js"></script>
+  <meta name="bike-tracker-version" content="M5.6">
+  <title>Bike Tracker M5.6</title>
+  <link rel="manifest" href="m56-app.webmanifest">
+  <link rel="icon" href="m56-icon-192.png">
+  <link rel="stylesheet" href="m56-style.css">
+  <script defer src="m56-bluetooth.js"></script>
+  <script defer src="m56-workout.js"></script>
+  <script defer src="m56-updates.js"></script>
+  <script defer src="m56-storage.js"></script>
+  <script defer src="m56-recording.js"></script>
+  <script defer src="m56-local.js"></script>
+  <script defer src="m56-dashboard.js"></script>
 </head>
 <body>
   <main>
     <header>
-      <h1>Bike Tracker <small>M5.5.1</small></h1>
+      <h1>Bike Tracker <small>M5.6</small></h1>
       <span id="state" role="status">Ready</span>
+      <nav class="profile-tools" aria-label="Local workouts">
+        <select id="profile-select" aria-label="Active profile" disabled></select>
+        <button id="manage-profiles" aria-label="Manage Profiles" disabled>Profiles</button>
+        <button id="history-open" disabled>History</button>
+        <button id="recovery-open" hidden>Recovery</button>
+      </nav>
     </header>
     <section class="controls" aria-label="Session controls">
       <div class="connections" role="group" aria-label="Bluetooth connections">
@@ -45,7 +54,9 @@
         <button id="pause" hidden>Pause</button>
         <button id="continue" class="primary" hidden>Continue</button>
         <button id="end" class="danger" hidden>End Session</button>
-        <button id="save" class="primary" hidden>Save / Export</button>
+        <button id="save" class="primary" hidden>Summary</button>
+        <button id="retry-save" hidden>Retry Save</button>
+        <button id="temporary-session" hidden>Record without saving</button>
         <button id="new" hidden>New Session</button>
       </div>
     </section>
@@ -76,7 +87,11 @@
       </dl>
     </section>
     <div class="chart-space" aria-hidden="true"></div>
-    <p id="status" role="status" class="status"></p>
+    <div class="status">
+      <p id="status" role="status"></p>
+      <p id="storage-status" role="status"></p>
+      <p id="export-status" role="status"></p>
+    </div>
     <section class="power-bar" aria-label="Target power controls">
       <button data-delta="-10">−10 W</button>
       <button data-watts="60">60 W</button>
@@ -103,6 +118,7 @@
       <p id="trainer-quality"></p>
       <p id="heart-quality"></p>
       <p id="recording"></p>
+      <p id="storage-quality"></p>
       <ol id="events" aria-label="Recent events"></ol>
       <button id="export">Export JSON</button>
     </section>
@@ -113,7 +129,18 @@
       <div class="panel-actions"><h2>Workout summary</h2><button id="summary-close">Close</button></div>
       <dl id="summary-values"></dl>
       <p class="notice">Resistance release is unverified. Use the trainer’s manual end procedure or accessible power switch.</p>
+      <p id="summary-storage-status" role="status"></p>
+      <p id="summary-export-status" role="status" class="notice"></p>
+      <button id="summary-retry-save" hidden>Retry Save</button>
       <button id="summary-export" class="primary">Export JSON</button>
+    </section>
+  </div>
+
+  <div id="local-panel" class="overlay" role="dialog" aria-labelledby="local-title" hidden>
+    <section class="panel">
+      <div class="panel-actions"><h2 id="local-title"></h2><button id="local-close">Close</button></div>
+      <p id="local-message" role="status" class="notice"></p>
+      <div id="local-content"></div>
     </section>
   </div>
 

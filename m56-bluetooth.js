@@ -564,9 +564,11 @@ const BikeBluetooth = (() => {
       this.nextSample += (missedSlots + 1) * 1000;
       const trainer = this.trainer.sample(["power", "cadence", "speed"], now);
       const heart = this.heart.sample(["bpm"], now);
-      this.samples.append({ ...this.stamp(now), trainer, heart, control: this.control,
+      const sample = { ...this.stamp(now), trainer, heart, control: this.control,
         acknowledgedTargetWatts: this.target,
-        workoutState: this.workoutEngine ? this.workoutEngine.state : null });
+        workoutState: this.workoutEngine ? this.workoutEngine.state : null };
+      this.samples.append(sample);
+      if (this.onSample) this.onSample(sample);
     }
 
     end() {
@@ -582,9 +584,9 @@ const BikeBluetooth = (() => {
       this.setControl(CONTROL.ENDED, this.ending.outcome);
     }
 
-    diagnostics() {
+    diagnostics(includeSamples = true) {
       return {
-        version: "M5.5.1", schemaVersion: 1, exportedAt: this.utc(),
+        version: "M5.6", schemaVersion: 1, exportedAt: this.utc(),
         session: { startedAt: this.startedAt, endedAt: this.endedAt, elapsedMs: this.elapsed(),
           samplePeriodMs: 1000, missedSampleSlots: this.missedSampleSlots },
         workout: this.workoutEngine ?
@@ -597,7 +599,7 @@ const BikeBluetooth = (() => {
         connections: { trainer: { devices: this.trainer.devices.slice(), state: this.trainer.state },
           heart: { devices: this.heart.devices.slice(), state: this.heart.state } },
         controlState: this.control, acknowledgedTargetWatts: this.target,
-        events: this.events.export(), samples: this.samples.export(), ftmsCommands: this.commands.export(),
+        events: this.events.export(), samples: includeSamples ? this.samples.export() : [], ftmsCommands: this.commands.export(),
         pendingFtmsCommand: this.pending ? { id: this.pending.id, opcode: this.pending.opcode,
           requestedWatts: this.pending.watts, requested: this.pending.requested, sent: this.pending.sent || null,
           acknowledgement: this.pending.ack } : null,

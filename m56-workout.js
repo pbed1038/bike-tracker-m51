@@ -87,6 +87,7 @@ const BikeWorkout = (() => {
       this.state = state;
       this.message = message;
       this.app.transition("Workout", from, state, message);
+      if (this.onState) this.onState(state);
     }
 
     readyToRun() {
@@ -194,7 +195,7 @@ const BikeWorkout = (() => {
       this.endedAt = this.app.utc();
       this.change(STATE.ENDING, "Ending workout");
       this.app.end();
-      this.change(STATE.ENDED, "Workout complete. Export before starting a new session.");
+      this.change(STATE.ENDED, "Workout complete.");
     }
 
     elapsed(now = this.app.clock()) {
